@@ -36,6 +36,7 @@
   "dependencies": {
     "@azure/msal-browser": "^4.27.0",
     "express": "^5.1.0",
+    "express-rate-limit": "^8.7.5",
     "jose": "^6.1.0",
     "pg": "^8.16.0"
   },

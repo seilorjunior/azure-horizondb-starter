@@ -131,13 +131,14 @@ replace repository-specific links/badges.
 
 | Check | Result |
 | --- | --- |
-| Public-source portability | All 160 tarball URLs use registry.npmjs.org; versions and integrity values preserved |
+| Public-source portability | All 162 tarball URLs use registry.npmjs.org; original versions/integrities preserved, with express-rate-limit and its new dependency added |
 | Source-only clean install | Pass using the local tarball cache; no copied node_modules, dist or Azure settings |
 | Node 24 checks | App/test/helper typechecks and all 46 tests pass in that isolated source copy |
 | Node 22 fresh GitHub clone | Cached clean install, all 46 tests/typechecks and production build pass; no local Azure settings copied |
 | Node 24 production build | Pass in the isolated copy |
 | PostgreSQL integration | Pass: real authenticated CRUD, isolation, pagination, persistence and migrations |
 | Chromium UI fixtures | All 5 flows pass |
+| Rate-limit regression checks | Node 24 typechecks/build, all 48 tests and PostgreSQL integration pass after hardening |
 | Native Linux hooks/preflight | All 19 tests pass |
 | Bicep entry points | All 4 compile; preview/AVM type-metadata warnings remain |
 | Source-only Gitleaks scan | No findings; local Azure state not included in the publication copy |
@@ -146,8 +147,12 @@ replace repository-specific links/badges.
 | Hosted clean install/advisory audit | Initial Windows/Linux Node 22/24 installs passed; public npm advisory audit and Git-history scan passed |
 | Live Azure application | Maintainer reported working; complete two-account acceptance and recovery remain unverified |
 
-The GitHub repository was created private for initial review. Visibility,
-protection settings, hosted CI and release outcomes must be verified separately.
+The GitHub repository was created private for initial review, then made public
+at the maintainer's request after source/history scans and the hosted install
+and dependency audit passed. Public secret scanning, push protection, private
+vulnerability reporting and read-only workflow defaults are enabled. Actions
+references are pinned by SHA and enforced by repository policy. Final branch
+protection, hosted CI and prerelease outcomes are recorded in the release notes.
 No Azure resource change is part of this publication pass.
 
 The initial hosted runs exposed two CI configuration issues: CodeQL needed
@@ -158,6 +163,14 @@ CodeQL and pin validation to supported Ubuntu 24.04. A subsequent successful
 workflow run is required before marking either workflow complete.
 Current hosted results are linked by the real workflow badges in the README;
 the prerelease notes record the final publication outcome.
+
+The corrected hosted workflows passed, including Windows/Linux Node 22/24,
+Docker image smoke, local-only azd packaging, browser fixtures, CodeQL upload,
+history scanning and dependency audit. CodeQL then reported six missing-rate-
+limiting alerts, which prompted explicit API/readiness budgets, proxy-spoofing
+regressions and correlated HTTP 429 responses. Do not equate a successful
+CodeQL upload with zero alerts: verify the subsequent analysis and open-alert
+state before publishing the prerelease.
 
 ## Local preparation evidence (2026-12-07)
 

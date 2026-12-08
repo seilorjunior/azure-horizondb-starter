@@ -1,4 +1,5 @@
 import express, { type ErrorRequestHandler } from 'express';
+import { rateLimit, type Options } from 'express-rate-limit';
 import type { Pool } from 'pg';
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
@@ -17,6 +18,8 @@ export function createApp(
   log: LogEvent = logEvent,
 ) {
   const app = express();
+  // Container Apps appends the trustworthy client address as the rightmost hop.
+  app.set('trust proxy', process.env.CONTAINER_APP_NAME ? 1 : false);
   app.use(requestTelemetry(log));
   app.disable('x-powered-by');
   app.use((_req, res, next) => {
@@ -25,8 +28,19 @@ export function createApp(
     res.setHeader('X-Frame-Options', 'DENY');
     next();
   });
+  const limitOptions: Partial<Options> = {
+    windowMs: 60_000,
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    handler: (_req, res) => {
+      const requestId: string = res.locals.requestId;
+      log({ event: 'request_throttled', requestId }, 'warn');
+      res.status(429).json({ error: 'Too many requests. Try again later.', requestId });
+    },
+  };
+  app.use('/api', rateLimit({ ...limitOptions, limit: 600 }));
   app.get('/health/live', (_req, res) => { res.json({ status: 'alive' }); });
-  app.get('/health/ready', async (_req, res) => {
+  app.get('/health/ready', rateLimit({ ...limitOptions, limit: 60 }), async (_req, res) => {
     try {
       await pool.query('SELECT id FROM field_notes.note LIMIT 0');
       res.json({ status: 'ready' });

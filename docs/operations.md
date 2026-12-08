@@ -140,6 +140,27 @@ notification delivery and alert firing/resolution after approved deployment.
 See [recovery](recovery.md) for image/schema and backup/restore procedures, and
 [acceptance](acceptance.md) for real Entra/two-account evidence.
 
+## Request limits and proxy trust
+
+The API permits 600 requests per minute per client IP and replica, including
+configuration and authentication attempts. Readiness has an independent
+60-request/minute budget before database access; `/health/live` stays available
+without querying PostgreSQL. HTTP 429 includes `Retry-After`, standard rate-limit
+headers and a request ID. Structured `request_throttled` events contain neither
+tokens nor IP addresses. Wait before retrying; do not automatically replay writes.
+
+The memory store is local to each process: replicas have separate counters and
+restarts reset them. Shared/NAT users also share an IP budget. This is a lab
+safeguard, not distributed abuse protection or a global traffic quota; use a
+reviewed edge/shared-store design before production or large workshops.
+
+Only when the platform-provided `CONTAINER_APP_NAME` exists does Express trust
+one ingress hop. Container Apps appends the trustworthy rightmost
+`X-Forwarded-For` address; user-supplied prefixes are not trusted. Local/direct
+use trusts no proxy. Do not set that platform variable manually or put another
+proxy in front without reviewing the topology and spoofing protections.
+See the [Container Apps header contract](https://learn.microsoft.com/en-us/azure/container-apps/ingress-overview#http-headers).
+
 ## Troubleshooting
 
 | Symptom | Diagnosis | Fix |

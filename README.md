@@ -106,6 +106,10 @@ flowchart LR
 - **API:** validates RS256, v2 issuer/audience/expiry, `tid`, `oid` and delegated
   `access_as_user`; owner comes from signed `tid:oid`, never browser input.
   Cross-owner mutation and missing IDs both return 404.
+- **Request limits:** per-instance/per-client-IP budgets of 600 API requests and
+  60 database readiness checks per minute. Excess requests return correlated
+  HTTP 429 responses with `Retry-After`; liveness has no database work or limit.
+  See [proxy and scaling limits](docs/operations.md#request-limits-and-proxy-trust).
 - **Database:** public access disabled; VNet/private endpoint and
   `privatelink.horizondb.azure.com`. App role has note CRUD and read-only migration
   history, never administrator credentials. Remote TLS validates certificates.
