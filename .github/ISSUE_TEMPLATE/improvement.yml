@@ -1,0 +1,15 @@
+name: Lab improvement
+description: Propose a learning, documentation or usability improvement.
+body:
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Learner problem and proposed outcome
+      description: Who benefits, what is confusing, and what should improve?
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope and trade-offs
+      description: Include any new prerequisites, cloud costs or security implications.

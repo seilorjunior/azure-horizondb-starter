@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light">
+    <title>Field Notes | Azure HorizonDB lab</title>
+  </head>
+  <body>
+    <main>
+      <header><span>AZURE / DEVELOPER LAB</span><span>01 &mdash; HORIZONDB</span></header>
+      <section class="intro">
+        <p class="eyebrow">From a signed-in identity to a persisted observation.</p>
+        <h1>Field<br><em>Notes.</em></h1>
+        <p class="lead">Capture an observation. Resolve a question. Your notes belong to your signed-in identity.</p>
+        <p class="boundary">TypeScript API on Azure Container Apps. PostgreSQL on Azure HorizonDB.</p>
+      </section>
+      <section class="workspace" aria-label="Notes workspace">
+        <div class="session-bar">
+          <span id="identity">Not signed in</span>
+          <button id="sign-in" type="button">Sign in with Microsoft Entra</button>
+          <button id="sign-out" type="button" hidden>Sign out</button>
+        </div>
+        <p id="status" role="status" aria-live="polite">Checking configuration...</p>
+        <form id="note-form">
+          <fieldset id="editor" disabled>
+            <label for="title">Observation title</label>
+            <input id="title" name="title" maxlength="120" required placeholder="What did you discover?">
+            <label for="body">Details</label>
+            <textarea id="body" name="body" rows="3" maxlength="2000" required placeholder="A question, finding, or next step..."></textarea>
+            <button type="submit">Save note <span aria-hidden="true">&rarr;</span></button>
+          </fieldset>
+        </form>
+        <div class="list-heading"><h2>Your notebook</h2><button id="refresh" type="button" disabled>Refresh</button></div>
+        <ul id="notes"><li class="empty">Sign in to read your persisted notes. No demo data is substituted.</li></ul>
+        <button id="more" type="button" hidden>Load next 25</button>
+      </section>
+      <footer><span>ENTRA ID &rarr; TYPESCRIPT API &rarr; HORIZONDB</span><span>One application. Your notes. PostgreSQL.</span></footer>
+    </main>
+    <script type="module" src="/main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,15 @@
+node_modules
+dist
+.git
+.env
+.env.*
+!.env.example
+.azure
+infra
+tests
+README.md
+docs
+.github
+compose.yaml
+scripts
+azure.yaml

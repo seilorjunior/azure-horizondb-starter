@@ -1,0 +1,168 @@
+# Public release checklist
+
+[README](../README.md) | [Contributing](../CONTRIBUTING.md)
+
+## Current evidence and blockers
+
+The publication target is **seilorjunior/azure-horizondb-starter**.
+Record actual local/hosted results below rather than inferring them from workflow
+files. Local file scanning is not a full-history scan. The maintainer reported
+the Azure application working on **2026-12-08**, but complete two-account live
+acceptance, independent participant rehearsal and recovery remain unverified.
+Publishing this educational source does not certify those cloud scenarios.
+
+The project includes an MIT license using contributor attribution. Before
+publication, the rights holder must approve that license/attribution, confirm
+employer/client permissions where applicable, and review dependency notices.
+`private: true` in package.json prevents accidental npm publication; keep it.
+It does not prevent publishing the source on GitHub.
+
+## 1. Review what will become public
+
+- [ ] Confirm intended GitHub owner/name and rights to distribute all code/media.
+- [ ] Review third-party license notices and dependency licenses; do not assume
+  the repository license replaces upstream licenses or trademark rights.
+- [ ] Inspect all files, commits, branches, tags, LFS objects, submodules,
+  release assets and existing CI artifacts for secrets/private information.
+- [ ] Keep `.azure/`, `.env*` (except `.env.example`), dependencies and generated
+  builds out of tracked content. `.gitignore` does not untrack existing files.
+- [ ] Exclude local planning transcripts/state and internal/customer references.
+- [ ] Revoke/rotate exposed credentials before any history remediation. Agree on
+  history rewriting with collaborators; do not rewrite or force-push silently.
+
+### Redacted scans
+
+From the actual Git clone, use the same local-only containerized scanner as CI:
+
+```bash
+docker run --rm --mount "type=bind,source=$PWD,target=/repo,readonly" \
+  zricethezav/gitleaks:v8.24.3 git /repo --config /repo/.gitleaks.toml \
+  --redact=100 --no-banner --log-opts=--all
+```
+
+PowerShell equivalent:
+
+```powershell
+docker run --rm --mount "type=bind,source=$((Get-Location).Path),target=/repo,readonly" `
+  zricethezav/gitleaks:v8.24.3 git /repo --config /repo/.gitleaks.toml `
+  --redact=100 --no-banner --log-opts=--all
+```
+
+Also run the scanner's `dir /repo` mode to cover uncommitted files. The committed
+config excludes only installed dependencies and generated `dist`; do not blanket
+allowlist credentials, test folders or local Azure state. The image scans locally;
+do not upload private source to an external scanning website. Review findings
+privately. A clean scanner result is not proof of no secrets or vulnerabilities.
+The current full-history CI job scans all locally available refs; separately
+fetch/review any remote refs or assets not included by checkout.
+
+## 2. Configure the confirmed GitHub repository
+
+These are maintainer actions, not settings that YAML enables automatically:
+
+- [ ] Start private while reviewing if the code has never been published.
+- [ ] Enable private vulnerability reporting and verify the report button works.
+- [ ] Enable secret scanning/push protection and Dependabot alerts/updates where available.
+- [ ] Enable code scanning; the provided CodeQL workflow needs appropriate GitHub
+  plan/features while private. Do not weaken checks to hide plan restrictions.
+- [ ] Run validation and security workflows, inspect results, then require their
+  actual successful check names in a default-branch ruleset.
+- [ ] Require PR review, block force pushes/deletion, restrict bypass, and enable
+  dismissal of stale approvals as appropriate for the maintainer team.
+- [ ] Keep Actions token permissions read-only by default; allow security-events
+  write only to CodeQL. Never give PRs Azure credentials.
+- [ ] Set repository description/topics/social preview and add real workflow
+  badges only after the owner/name, default branch and run URLs are known.
+
+Dependabot covers npm, Actions, Docker and browser-test pip dependencies.
+Security CI includes redacted Git-history scanning and JS/TS CodeQL. Neither
+workflow deploys to Azure. A separate lockfile advisory audit fails on high/
+critical advisories or registry errors; it does not silently pass an unavailable
+audit service. For a public repository, follow GitHub's fork-PR
+workflow approval model rather than executing untrusted code with elevated tokens.
+
+## Clean-clone rehearsal
+
+In a new directory, clone the confirmed repo. Do not copy existing `node_modules`,
+`dist`, `.env` or `.azure` state. Use Node 24 and run:
+
+```text
+npm run doctor -- --help
+npm ci
+npm run check
+npm run build
+npm run test:integration
+docker build --tag horizondb-ci .
+npm run test:container
+python -m pip install -r tests/browser/requirements.txt
+python -m playwright install chromium
+npm run test:browser
+azd build app --no-prompt
+azd package app --no-prompt
+```
+
+Linux may need `playwright install --with-deps chromium`. Native azd commands
+build/package locally, not publish; they may create an ignored local environment.
+Run doctor with real Entra IDs, then `npm run local` and perform real two-account
+workshop checks. Ask someone without author context to follow the guides and
+record friction. Automated fixtures cannot replace that participant rehearsal.
+
+## 3. Verify cloud claims and release
+
+Source previews may be published with explicitly documented cloud checks still
+pending; they must not claim workshop or production readiness. A stable workshop
+release requires the live and independent-participant evidence below.
+
+- [ ] Obtain explicit subscription/region, price/capacity/RBAC/policy and cleanup approval.
+- [ ] Complete [live acceptance](acceptance.md), private SQL exercises and scoped
+  cleanup; record pass/fail/not-run without credentials or personal data.
+- [ ] Capture actual CI URLs, commit/image digest, supported versions and limitations.
+- [ ] Resolve required checks, then approve the GitHub visibility change deliberately.
+- [ ] Tag a reviewed release (for example `v1.0.0` only if unused) and write notes
+  distinguishing local evidence, live evidence and untested claims.
+- [ ] Verify public links, media, security reporting and a fresh public clone.
+
+Do not create a success badge without its actual successful run or claim
+cloud/workshop readiness while these gates remain incomplete. Label a source
+preview as a GitHub prerelease and list its unverified scenarios. Forks must
+replace repository-specific links/badges.
+
+## Publication preparation evidence (2026-12-08)
+
+| Check | Result |
+| --- | --- |
+| Public-source portability | All 160 tarball URLs use registry.npmjs.org; versions and integrity values preserved |
+| Source-only clean install | Pass using the local tarball cache; no copied node_modules, dist or Azure settings |
+| Node 24 checks | App/test/helper typechecks and all 46 tests pass in that isolated source copy |
+| Node 24 production build | Pass in the isolated copy |
+| PostgreSQL integration | Pass: real authenticated CRUD, isolation, pagination, persistence and migrations |
+| Chromium UI fixtures | All 5 flows pass |
+| Native Linux hooks/preflight | All 19 tests pass |
+| Bicep entry points | All 4 compile; preview/AVM type-metadata warnings remain |
+| Source-only Gitleaks scan | No findings; local Azure state not included in the publication copy |
+| Dependency license metadata | 160 packages: 150 MIT, 7 ISC, 2 BSD-3-Clause, 1 Apache-2.0; not legal clearance |
+| Public npm network/audit from this machine | Blocked by TLS handshake failure on Windows and Linux; certificate validation was not disabled |
+| Hosted clean install/advisory audit | Pending actual GitHub Actions results; do not infer success from cached installs |
+| Live Azure application | Maintainer reported working; complete two-account acceptance and recovery remain unverified |
+
+The GitHub repository was created private for initial review. Visibility,
+protection settings, hosted CI and release outcomes must be verified separately.
+No Azure resource change is part of this publication pass.
+
+## Local preparation evidence (2026-12-07)
+
+| Check | Result |
+| --- | --- |
+| Node 22 and 24 checks | App/test/helper typechecks and all 36 tests pass |
+| Node 24 production build | Pass |
+| Chromium UI flows | All 5 pass; screenshot/video capture uses only synthetic fixtures |
+| New doctor on native Linux | All 4 focused tests pass |
+| Actual Windows doctor | Tool checks pass; missing IDs fail explicitly; synthetic GUID startup checks do not prove Entra access |
+| Local Gitleaks file scan | No findings; dependencies/dist excluded; not a history scan |
+| Dependency license metadata | 160 package records: MIT, ISC, BSD-3-Clause and Apache-2.0; no missing metadata, not legal clearance |
+| npm advisory audit | Not verified: configured registry returned HTTP 429; rerun before release |
+| Docs/config/media | Local links/anchors/fences, YAML/TOML and playable fixture video checked |
+| Fresh-reader review | No material contradictions in identity, private access or readiness boundaries |
+
+These are local results, not hosted CI results or a public/cloud release.
+No tests or scans remove the rights-holder, history-review or live-rehearsal gates.

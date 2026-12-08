@@ -1,0 +1,53 @@
+{
+  "name": "azure-horizondb-starter",
+  "version": "1.0.0",
+  "description": "Authenticated TypeScript starter for Azure HorizonDB, Entra ID, Container Apps, Bicep and azd.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/seilorjunior/azure-horizondb-starter.git"
+  },
+  "homepage": "https://github.com/seilorjunior/azure-horizondb-starter#readme",
+  "bugs": {
+    "url": "https://github.com/seilorjunior/azure-horizondb-starter/issues"
+  },
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 5173 --strictPort",
+    "dev:api": "tsx src/api/index.ts",
+    "build": "npm run typecheck && tsc -p tsconfig.server.json && vite build",
+    "start": "node dist/api/index.js",
+    "migrate": "node dist/api/migrate.js",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.server.json",
+    "typecheck:tests": "tsc -p tsconfig.tests.json",
+    "check": "npm run typecheck && npm run typecheck:tests && npm test",
+    "doctor": "node scripts/lib/doctor.mjs",
+    "preflight": "node scripts/lib/preflight.mjs",
+    "local:up": "docker compose up --detach --wait",
+    "local:down": "docker compose down",
+    "local": "node --import tsx scripts/lib/local.ts",
+    "test:browser": "python tests/browser/test_ui.py",
+    "test:container": "node --import tsx --test tests/container/*.test.ts",
+    "test:azure": "node --import tsx scripts/lib/acceptance.ts",
+    "test": "node --import tsx --test tests/*.test.ts",
+    "test:integration": "node --import tsx --test tests/integration/*.test.ts"
+  },
+  "dependencies": {
+    "@azure/msal-browser": "^4.27.0",
+    "express": "^5.1.0",
+    "jose": "^6.1.0",
+    "pg": "^8.16.0"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.0",
+    "@types/node": "^24.0.0",
+    "@types/pg": "^8.15.0",
+    "tsx": "^4.21.0",
+    "typescript": "^5.9.3",
+    "vite": "^7.2.2"
+  },
+  "engines": {
+    "node": ">=22.12.0 <23.0.0 || >=24.0.0 <25.0.0"
+  }
+}

@@ -1,0 +1,53 @@
+# yaml-language-server: $schema=https://aka.ms/azure-dev/v1.0/azure.yaml.json
+name: horizondb-fieldnotes
+requiredVersions:
+  azd: ">= 1.35.1"
+infra:
+  provider: bicep
+  path: infra
+hooks:
+  preprovision:
+    windows:
+      shell: pwsh
+      run: ./scripts/ps1/preprovision.ps1
+    posix:
+      shell: sh
+      run: bash ./scripts/bash/preprovision.sh
+  postprovision:
+    windows:
+      shell: pwsh
+      run: ./scripts/ps1/postprovision.ps1
+    posix:
+      shell: sh
+      run: bash ./scripts/bash/postprovision.sh
+services:
+  app:
+    project: .
+    language: docker
+    host: containerapp
+    module: app
+    docker:
+      path: ./Dockerfile
+      context: .
+    hooks:
+      prepublish:
+        windows:
+          shell: pwsh
+          run: ./scripts/ps1/prepublish.ps1
+        posix:
+          shell: sh
+          run: bash ./scripts/bash/prepublish.sh
+      predeploy:
+        windows:
+          shell: pwsh
+          run: ./scripts/ps1/migrate.ps1
+        posix:
+          shell: sh
+          run: bash ./scripts/bash/migrate.sh
+      postdeploy:
+        windows:
+          shell: pwsh
+          run: ./scripts/ps1/verify.ps1
+        posix:
+          shell: sh
+          run: bash ./scripts/bash/verify.sh

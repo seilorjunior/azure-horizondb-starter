@@ -1,0 +1,17 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "environmentName": { "value": "${AZURE_ENV_NAME}" },
+    "location": { "value": "${AZURE_LOCATION}" },
+    "prefix": { "value": "${LAB_PREFIX}" },
+    "environmentResourceId": { "value": "${LAB_ENVIRONMENT_ID}" },
+    "pullIdentityId": { "value": "${LAB_PULL_IDENTITY_ID}" },
+    "registryLoginServer": { "value": "${AZURE_CONTAINER_REGISTRY_ENDPOINT}" },
+    "image": { "value": "${SERVICE_APP_IMAGE_NAME}" },
+    "databaseHost": { "value": "${LAB_DB_HOST}" },
+    "tenantId": { "value": "${LAB_TENANT_ID}" },
+    "clientId": { "value": "${LAB_CLIENT_ID}" },
+    "appDatabasePassword": { "value": "${LAB_APP_DB_PASSWORD}" }
+  }
+}

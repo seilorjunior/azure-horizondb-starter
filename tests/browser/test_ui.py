@@ -1,0 +1,242 @@
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+import sys
+import time
+import unittest
+import urllib.error
+import urllib.request
+import uuid
+from playwright.sync_api import sync_playwright, expect
+
+
+AUTH_MODULE = """
+export class InteractionRequiredAuthError extends Error {}
+export class PublicClientApplication {
+  async initialize() {}
+  async loginPopup() {
+    if (window.testAuthFailure) throw new Error('Sign-in was cancelled.');
+    return {account: {homeAccountId: 'test-account'}};
+  }
+  async acquireTokenSilent() {
+    if (window.testSessionExpired) throw new InteractionRequiredAuthError();
+    return {accessToken: 'test-only-token'};
+  }
+  async clearCache() {}
+}
+"""
+
+
+class BrowserTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.playwright = sync_playwright().start()
+        cls.browser = cls.playwright.chromium.launch(
+            headless=True, slow_mo=250 if os.environ.get("LAB_DOCS_CAPTURE") == "true" else 0)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.browser.close()
+        cls.playwright.stop()
+
+    def setUp(self):
+        self.capture = os.environ.get("LAB_DOCS_CAPTURE") == "true"
+        if self.capture and os.environ.get("BROWSER_BASE_URL"):
+            raise RuntimeError("Documentation capture must use the owned fixture server, not an external app.")
+        self.media = Path(__file__).resolve().parents[2] / "docs" / "images"
+        if self.capture:
+            self.media.mkdir(parents=True, exist_ok=True)
+        self.context = self.browser.new_context(
+            viewport={"width": 1440, "height": 1100},
+            **({"record_video_dir": str(self.media),
+                "record_video_size": {"width": 1280, "height": 980}} if self.capture else {}))
+        self.page = self.context.new_page()
+        self.notes = []
+        self.fail_list = False
+        self.unauthorized = False
+        self.saves = 0
+        self.reference = "11111111-1111-4111-8111-111111111111"
+        # Network fixtures exist only in the browser test, never in the app.
+        self.page.route("**/*@azure_msal-browser*", lambda route: route.fulfill(
+            content_type="application/javascript", body=AUTH_MODULE))
+        self.page.route("**/api/**", self.api)
+
+    def tearDown(self):
+        video = self.page.video if self.capture else None
+        self.context.close()
+        if video:
+            video.save_as(self.media / "walkthrough.webm")
+            video.delete()
+
+    def api(self, route):
+        request = route.request
+        path = request.url.split("/api/", 1)[1]
+        status = 200
+        if path == "config":
+            body = {"tenantId": self.reference, "clientId": self.reference}
+        elif self.unauthorized:
+            status, body = 401, {"error": "Session expired. Sign in again."}
+        elif path == "me":
+            body = {"displayName": "Browser fixture"}
+        elif request.method == "POST":
+            self.saves += 1
+            note = dict(request.post_data_json, id=str(uuid.uuid4()),
+                        resolved=False, userId="fixture-owner")
+            self.notes.insert(0, note)
+            status, body = 201, note
+        elif request.method == "PATCH":
+            note = next(note for note in self.notes if note["id"] == path.split("/")[-1])
+            note["resolved"] = request.post_data_json["resolved"]
+            body = note
+        elif request.method == "DELETE":
+            self.notes = [note for note in self.notes if note["id"] != path.split("/")[-1]]
+            route.fulfill(status=204)
+            return
+        elif self.fail_list:
+            status, body = 503, {"error": "Database temporarily unavailable."}
+        else:
+            offset = 25 if "?after=" in path else 0
+            body = {"items": self.notes[offset:offset + 25],
+                    "nextCursor": self.notes[24]["id"] if not offset and len(self.notes) > 25 else None}
+        route.fulfill(status=status, content_type="application/json",
+                      headers={"X-Request-ID": self.reference}, body=json.dumps(body))
+
+    def open(self):
+        self.page.goto(os.environ.get("BROWSER_BASE_URL", "http://127.0.0.1:5173"))
+        self.page.wait_for_load_state("networkidle")
+        expect(self.page.get_by_role("button", name="Sign in with Microsoft Entra")).to_be_enabled()
+
+    def sign_in(self):
+        self.page.get_by_role("button", name="Sign in with Microsoft Entra").click()
+        expect(self.page.get_by_text("Browser fixture", exact=True)).to_be_visible()
+        expect(self.page.get_by_label("Observation title")).to_be_enabled()
+
+    def test_create_resolve_reopen_delete_and_sign_out(self):
+        self.open()
+        expect(self.page.get_by_label("Observation title")).to_be_disabled()
+        self.sign_in()
+        self.page.get_by_label("Observation title").fill("Browser observation")
+        self.page.get_by_label("Details", exact=True).fill("Browser details")
+        self.page.get_by_role("button", name="Save note").click()
+        expect(self.page.get_by_role("heading", name="Browser observation")).to_be_visible()
+        self.assertEqual(self.saves, 1)
+        if self.capture:
+            self.page.screenshot(path=self.media / "field-notes.png", full_page=True)
+            self.page.wait_for_timeout(2000)
+        self.page.get_by_role("button", name="Resolve", exact=True).click()
+        expect(self.page.get_by_role("button", name="Reopen")).to_be_visible()
+        self.page.get_by_role("button", name="Reopen").click()
+        expect(self.page.get_by_role("button", name="Resolve", exact=True)).to_be_visible()
+        self.page.once("dialog", lambda dialog: dialog.accept())
+        self.page.get_by_role("button", name="Delete", exact=True).click()
+        expect(self.page.get_by_text("No notes yet.", exact=False)).to_be_visible()
+        self.page.get_by_role("button", name="Sign out", exact=True).click()
+        expect(self.page.get_by_label("Observation title")).to_be_disabled()
+        expect(self.page.get_by_text("Not signed in", exact=True)).to_be_visible()
+
+    def test_pagination_loading_and_correlated_failure(self):
+        self.notes = [{"id": str(uuid.uuid4()), "title": f"Note {i}", "body": "Details",
+                       "resolved": False, "userId": "fixture-owner"} for i in range(26)]
+        self.open()
+        self.sign_in()
+        expect(self.page.locator("#notes h3")).to_have_count(25)
+        self.page.get_by_role("button", name="Load next 25").click()
+        expect(self.page.locator("#notes h3")).to_have_count(26)
+        expect(self.page.get_by_role("button", name="Load next 25")).to_be_hidden()
+        self.fail_list = True
+        self.page.get_by_role("button", name="Refresh", exact=True).click()
+        expect(self.page.get_by_role("status")).to_contain_text(self.reference)
+        expect(self.page.get_by_role("button", name="Refresh", exact=True)).to_be_enabled()
+        expect(self.page.locator("#notes h3")).to_have_count(26)
+
+    def test_session_expiry_and_cancelled_sign_in_recover_without_stale_notes(self):
+        self.notes = [{"id": str(uuid.uuid4()), "title": "Private previous session",
+                       "body": "Details", "resolved": False, "userId": "fixture-owner"}]
+        self.open()
+        self.page.evaluate("window.testAuthFailure = true")
+        self.page.get_by_role("button", name="Sign in with Microsoft Entra").click()
+        expect(self.page.get_by_role("status")).to_contain_text("cancelled")
+        self.page.evaluate("window.testAuthFailure = false")
+        self.sign_in()
+        self.page.evaluate("window.testSessionExpired = true")
+        self.page.get_by_role("button", name="Refresh", exact=True).click()
+        expect(self.page.get_by_role("status")).to_contain_text("Sign in again")
+        expect(self.page.get_by_label("Observation title")).to_be_disabled()
+        expect(self.page.locator("#notes h3")).to_have_count(0)
+        expect(self.page.get_by_role("button", name="Sign in with Microsoft Entra")).to_be_visible()
+        self.page.evaluate("window.testSessionExpired = false")
+        self.sign_in()
+        self.unauthorized = True
+        self.page.get_by_role("button", name="Refresh", exact=True).click()
+        expect(self.page.get_by_role("status")).to_contain_text(self.reference)
+        expect(self.page.get_by_text("Not signed in", exact=True)).to_be_visible()
+
+    def test_pending_save_disables_controls_and_cannot_submit_twice(self):
+        self.open()
+        self.sign_in()
+        pending = []
+
+        def delayed(route):
+            if route.request.method == "POST":
+                pending.append(route)
+            else:
+                self.api(route)
+
+        self.page.route("**/api/notes", delayed)
+        self.page.get_by_label("Observation title").fill("Pending note")
+        self.page.get_by_label("Details", exact=True).fill("Pending details")
+        self.page.get_by_role("button", name="Save note").click()
+        expect(self.page.get_by_role("button", name="Save note")).to_be_disabled()
+        expect(self.page.get_by_role("button", name="Refresh", exact=True)).to_be_disabled()
+        self.page.get_by_role("button", name="Save note").evaluate("(button) => button.click()")
+        self.assertEqual(len(pending), 1)
+        self.notes = [{"id": str(uuid.uuid4()), "title": "Pending note", "body": "Pending details",
+                       "resolved": False, "userId": "fixture-owner"}]
+        pending[0].fulfill(status=201, content_type="application/json", body=json.dumps(self.notes[0]))
+        expect(self.page.get_by_role("heading", name="Pending note")).to_be_visible()
+        expect(self.page.get_by_role("button", name="Save note")).to_be_enabled()
+
+    def test_configuration_failure_disables_sign_in(self):
+        self.page.unroute("**/api/**")
+        self.page.route("**/api/**", lambda route: route.fulfill(
+            status=503, content_type="application/json",
+            headers={"X-Request-ID": self.reference}, body='{"error":"Configuration unavailable."}'))
+        self.page.goto(os.environ.get("BROWSER_BASE_URL", "http://127.0.0.1:5173"))
+        self.page.wait_for_load_state("networkidle")
+        expect(self.page.get_by_role("status")).to_contain_text(self.reference)
+        expect(self.page.get_by_role("button", name="Sign in with Microsoft Entra")).to_be_disabled()
+
+
+if __name__ == "__main__":
+    server = None
+    try:
+        if not os.environ.get("BROWSER_BASE_URL"):
+            with socket.socket() as port:
+                port.bind(("127.0.0.1", 5173))
+            root = Path(__file__).resolve().parents[2]
+            node = shutil.which("node")
+            if not node:
+                raise RuntimeError("Node is required for the browser-test server.")
+            server = subprocess.Popen(
+                [node, str(root / "node_modules/vite/bin/vite.js"),
+                 "--host", "127.0.0.1", "--port", "5173", "--strictPort"],
+                cwd=root, stdout=subprocess.DEVNULL)
+            for attempt in range(60):
+                if server.poll() is not None:
+                    raise RuntimeError("The browser-test server exited before readiness.")
+                try:
+                    with urllib.request.urlopen("http://127.0.0.1:5173", timeout=1):
+                        break
+                except urllib.error.URLError:
+                    time.sleep(0.5)
+            else:
+                raise RuntimeError("The browser-test server did not become ready.")
+        result = unittest.main(exit=False)
+        sys.exit(not result.result.wasSuccessful())
+    finally:
+        if server is not None:
+            server.terminate()
+            server.wait(timeout=15)

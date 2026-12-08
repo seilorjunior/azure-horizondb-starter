@@ -1,0 +1,11 @@
+node_modules/
+dist/
+*.tsbuildinfo
+__pycache__/
+.env
+.env.*
+!.env.example
+.azure/
+infra/*.json
+!infra/*.parameters.json
+!infra/*.example.json

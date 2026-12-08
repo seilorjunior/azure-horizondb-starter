@@ -1,0 +1,11 @@
+title = "Field Notes public-release scanning"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Installed dependencies and generated build output, not source"
+paths = [
+  '''(^|[/\\])node_modules([/\\]|$)''',
+  '''(^|[/\\])dist([/\\]|$)''',
+]
