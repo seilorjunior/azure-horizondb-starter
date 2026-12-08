@@ -55,12 +55,14 @@ named PostgreSQL 17 container with random passwords, loopback networking and
 tmpfs storage, then remove only that container. They verify real JWT-authenticated
 CRUD, owner isolation, pagination, migration checksums, rollback and role grants.
 
-CI runs checks/build/Bicep on Windows and Linux, plus PostgreSQL integration and
+CI runs checks/build/Bicep on Windows and Ubuntu 24.04, plus PostgreSQL integration and
 the production Docker build on Linux. Node 22/24 are both checked; Node 24 jobs
 also run browser tests, and Linux Node 24 runs native azd build/package and
 production-image smoke. Native Docker/azd checks deliberately do not run on
 Windows hosted runners without a Linux Docker engine. A workflow file is not
 evidence that CI has run on a remote repository.
+The Linux runner is pinned because the pinned Playwright version does not support
+Ubuntu 26.04; do not replace it with `ubuntu-latest` without browser validation.
 
 ## One-command local lab
 

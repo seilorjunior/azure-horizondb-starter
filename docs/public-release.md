@@ -134,6 +134,7 @@ replace repository-specific links/badges.
 | Public-source portability | All 160 tarball URLs use registry.npmjs.org; versions and integrity values preserved |
 | Source-only clean install | Pass using the local tarball cache; no copied node_modules, dist or Azure settings |
 | Node 24 checks | App/test/helper typechecks and all 46 tests pass in that isolated source copy |
+| Node 22 fresh GitHub clone | Cached clean install, all 46 tests/typechecks and production build pass; no local Azure settings copied |
 | Node 24 production build | Pass in the isolated copy |
 | PostgreSQL integration | Pass: real authenticated CRUD, isolation, pagination, persistence and migrations |
 | Chromium UI fixtures | All 5 flows pass |
@@ -142,12 +143,21 @@ replace repository-specific links/badges.
 | Source-only Gitleaks scan | No findings; local Azure state not included in the publication copy |
 | Dependency license metadata | 160 packages: 150 MIT, 7 ISC, 2 BSD-3-Clause, 1 Apache-2.0; not legal clearance |
 | Public npm network/audit from this machine | Blocked by TLS handshake failure on Windows and Linux; certificate validation was not disabled |
-| Hosted clean install/advisory audit | Pending actual GitHub Actions results; do not infer success from cached installs |
+| Hosted clean install/advisory audit | Initial Windows/Linux Node 22/24 installs passed; public npm advisory audit and Git-history scan passed |
 | Live Azure application | Maintainer reported working; complete two-account acceptance and recovery remain unverified |
 
 The GitHub repository was created private for initial review. Visibility,
 protection settings, hosted CI and release outcomes must be verified separately.
 No Azure resource change is part of this publication pass.
+
+The initial hosted runs exposed two CI configuration issues: CodeQL needed
+job-scoped `actions: read` to read workflow metadata, and the pinned Playwright
+version cannot install Chromium on the new Ubuntu 26.04 `ubuntu-latest`.
+The fixes retain all checks: grant read-only Actions metadata access only to
+CodeQL and pin validation to supported Ubuntu 24.04. A subsequent successful
+workflow run is required before marking either workflow complete.
+Current hosted results are linked by the real workflow badges in the README;
+the prerelease notes record the final publication outcome.
 
 ## Local preparation evidence (2026-12-07)
 

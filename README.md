@@ -1,5 +1,8 @@
 # Azure HorizonDB Starter
 
+[![Validate lab](https://github.com/seilorjunior/azure-horizondb-starter/actions/workflows/validate.yml/badge.svg?branch=main)](https://github.com/seilorjunior/azure-horizondb-starter/actions/workflows/validate.yml)
+[![Security checks](https://github.com/seilorjunior/azure-horizondb-starter/actions/workflows/security.yml/badge.svg?branch=main)](https://github.com/seilorjunior/azure-horizondb-starter/actions/workflows/security.yml)
+
 **Build an authenticated notebook. Deploy one container with azd. Trace identity,
 private PostgreSQL storage, migrations and request diagnostics end to end.**
 
