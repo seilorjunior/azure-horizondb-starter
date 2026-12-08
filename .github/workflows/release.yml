@@ -1,0 +1,53 @@
+name: Publish release image
+on:
+  release:
+    types: [published]
+permissions:
+  contents: read
+concurrency:
+  group: release-image-${{ github.event.release.tag_name }}
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.event.release.prerelease == false
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify release scope
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Use a stable vMAJOR.MINOR.PATCH release tag."; exit 1; }
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")"
+          git merge-base --is-ancestor HEAD origin/main
+      - name: Build and publish digest with SBOM and provenance
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          IMAGE_NAME: ghcr.io/${{ github.repository }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REGISTRY_USER: ${{ github.actor }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="${IMAGE_NAME,,}"
+          trap 'docker logout ghcr.io; docker buildx rm release-builder' EXIT
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$REGISTRY_USER" --password-stdin
+          docker buildx create --use --name release-builder
+          docker buildx build --push --sbom=true --provenance=mode=max \
+            --tag "$image:$RELEASE_TAG" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --metadata-file release-metadata.json .
+          digest="$(node -p "require('./release-metadata.json')['containerimage.digest']")"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          docker buildx imagetools inspect "$image@$digest"
+          printf 'Published `%s@%s` with BuildKit SBOM and provenance attestations.\n' "$image" "$digest" >> "$GITHUB_STEP_SUMMARY"

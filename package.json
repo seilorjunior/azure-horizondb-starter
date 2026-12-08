@@ -28,6 +28,7 @@
     "local:down": "docker compose down",
     "local": "node --import tsx scripts/lib/local.ts",
     "test:browser": "python tests/browser/test_ui.py",
+    "benchmark": "node --import tsx scripts/lib/benchmark.ts",
     "test:container": "node --import tsx --test tests/container/*.test.ts",
     "test:azure": "node --import tsx scripts/lib/acceptance.ts",
     "test": "node --import tsx --test tests/*.test.ts",
@@ -41,6 +42,7 @@
     "pg": "^8.16.0"
   },
   "devDependencies": {
+    "axe-core": "4.10.3",
     "@types/express": "^5.0.0",
     "@types/node": "^24.0.0",
     "@types/pg": "^8.15.0",

@@ -75,7 +75,7 @@ test('PostgreSQL application scenarios', { timeout: 240_000 }, async t => {
     const application = appPool;
     const sql = 'CREATE TABLE field_notes.migration_probe (id integer)';
     const next: Migration = {
-      version: '003_probe.sql', sql, checksum: createHash('sha256').update(sql).digest('hex'),
+      version: '004_probe.sql', sql, checksum: createHash('sha256').update(sql).digest('hex'),
     };
     const manifest = [...migrations, next];
     await t.test('checks immutable history, rolls back failures and restricts application grants', async () => {
@@ -100,10 +100,10 @@ test('PostgreSQL application scenarios', { timeout: 240_000 }, async t => {
         });
         const badSql = 'CREATE TABLE field_notes.rollback_probe (id integer); SELECT * FROM field_notes.nonexistent';
         await assert.rejects(migrate(adminClient, [...manifest, {
-          version: '004_failure.sql', sql: badSql, checksum: createHash('sha256').update(badSql).digest('hex'),
+          version: '005_failure.sql', sql: badSql, checksum: createHash('sha256').update(badSql).digest('hex'),
         }], 'apply', appPassword), error => {
           assert.equal(migrationFailure(error).stage, 'apply');
-          assert.equal(migrationFailure(error).version, '004_failure.sql');
+          assert.equal(migrationFailure(error).version, '005_failure.sql');
           assert.equal(migrationFailure(error).code, '42P01');
           return true;
         });
@@ -135,9 +135,11 @@ test('PostgreSQL application scenarios', { timeout: 240_000 }, async t => {
     const address = server.address();
     assert.ok(address && typeof address === 'object');
     const base = `http://127.0.0.1:${address.port}`;
-    const request = (path: string, method = 'GET', token?: string, value?: unknown) => fetch(base + path, {
+    const request = (path: string, method = 'GET', token?: string, value?: unknown,
+      headers: Record<string, string> = {}) => fetch(base + path, {
       method,
-      headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), 'Content-Type': 'application/json' },
+      headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), 'Content-Type': 'application/json',
+        ...(['PATCH', 'DELETE'].includes(method) ? { 'If-Match': '"1"' } : {}), ...headers },
       ...(value === undefined ? {} : { body: JSON.stringify(value) }),
     });
     const createNote = async (token: string, title: string) => {
@@ -164,14 +166,14 @@ test('PostgreSQL application scenarios', { timeout: 240_000 }, async t => {
       assert.equal((await request(`/api/notes/${note.id}`, 'DELETE', tokenB)).status, 404);
       assert.equal((await request(`/api/notes/${note.id}`, 'PATCH', tokenA, { resolved: true, userId: 'victim' })).status, 400);
       assert.equal((await request(`/api/notes/${note.id}`, 'PATCH', tokenA, { resolved: 'false' })).status, 400);
-      for (const resolved of [true, false]) {
-        const updated = await request(`/api/notes/${note.id}`, 'PATCH', tokenA, { resolved });
+      for (const [index, resolved] of [true, false].entries()) {
+        const updated = await request(`/api/notes/${note.id}`, 'PATCH', tokenA, { resolved }, { 'If-Match': `"${index + 1}"` });
         assert.equal(updated.status, 200);
         const changed: unknown = await updated.json();
         assert.ok(isNote(changed) && changed.resolved === resolved);
       }
       assert.deepEqual(await page(tokenB), { items: [], nextCursor: null });
-      assert.equal((await request(`/api/notes/${note.id}`, 'DELETE', tokenA)).status, 204);
+      assert.equal((await request(`/api/notes/${note.id}`, 'DELETE', tokenA, undefined, { 'If-Match': '"3"' })).status, 204);
       assert.equal((await request(`/api/notes/${note.id}`, 'DELETE', tokenA)).status, 404);
     });
     await t.test('paginates newest-first across timestamp ties, microseconds, inserts and cursor deletion', async () => {
@@ -192,9 +194,9 @@ test('PostgreSQL application scenarios', { timeout: 240_000 }, async t => {
       assert.ok(first.nextCursor);
       const encoded = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
       for (const after of ['invalid', randomUUID(), 'x'.repeat(201), encoded([]),
-        encoded(['0000-01-01T00:00:00.123456Z', randomUUID()]),
-        encoded(['2026-02-30T00:00:00.123456Z', randomUUID()]),
-        encoded(['2026-01-01T00:00:00.123456Z', 'invalid-id']),
+        encoded(['0000-01-01T00:00:00.123456Z', randomUUID(), '', 'all']),
+        encoded(['2026-02-30T00:00:00.123456Z', randomUUID(), '', 'all']),
+        encoded(['2026-01-01T00:00:00.123456Z', 'invalid-id', '', 'all']),
         encoded(['2026-01-01T00:00:00.123456Z', randomUUID(), 'extra'])]) {
         assert.equal((await request(`/api/notes?after=${after}`, 'GET', token)).status, 400);
       }
@@ -212,14 +214,85 @@ test('PostgreSQL application scenarios', { timeout: 240_000 }, async t => {
       assert.equal(new Set([...first.items, ...second.items].map(note => note.id)).size, 30);
       assert.deepEqual(await page(tokenB, first.nextCursor), { items: [], nextCursor: null });
     });
+    await t.test('searches literal owner-scoped content, filters status and binds cursors to filters', async () => {
+      const token = await issue(randomUUID());
+      for (let i = 0; i < 28; i++) await createNote(token, `Literal %_ Needle ${i}`);
+      const target = await createNote(token, 'Other title');
+      await request(`/api/notes/${target.id}`, 'PATCH', token, { title: target.title, body: 'Details-only Needle' });
+      await request(`/api/notes/${target.id}`, 'PATCH', token, { resolved: true }, { 'If-Match': '"2"' });
+      const first = await (await request('/api/notes?q=needle&status=open', 'GET', token)).json();
+      assert.equal(first.items.length, 25);
+      assert.ok(first.items.every((note: FieldNoteRecord) => !note.resolved));
+      const tail = await (await request(`/api/notes?q=needle&status=open&after=${first.nextCursor}`, 'GET', token)).json();
+      assert.equal(tail.items.length, 3);
+      assert.equal(new Set([...first.items, ...tail.items].map(note => note.id)).size, 28);
+      assert.equal((await request(`/api/notes?q=changed&status=open&after=${first.nextCursor}`, 'GET', token)).status, 400);
+      assert.equal((await request(`/api/notes?q=needle&status=resolved&after=${first.nextCursor}`, 'GET', token)).status, 400);
+      const resolved = await (await request('/api/notes?q=details-only&status=resolved', 'GET', token)).json();
+      assert.deepEqual(resolved.items.map((note: FieldNoteRecord) => note.id), [target.id]);
+      const literal = await (await request('/api/notes?q=%25_', 'GET', token)).json();
+      assert.equal(literal.items.length, 25);
+      assert.ok(literal.items.every((note: FieldNoteRecord) => note.title.includes('%_')));
+      assert.equal((await (await request('/api/notes?q=needle', 'GET', tokenB)).json()).items.length, 0);
+      for (const query of ['status=invalid', 'q=a&q=b', 'q=' + 'x'.repeat(121), 'q=%00']) {
+        assert.equal((await request(`/api/notes?${query}`, 'GET', token)).status, 400);
+      }
+    });
+    await t.test('edits with version preconditions and never overwrites newer or other-owner notes', async () => {
+      const note = await createNote(tokenA, 'Edit original');
+      const path = `/api/notes/${note.id}`;
+      const edit = { title: 'Edited title', body: 'Edited details' };
+      assert.equal((await request(path, 'PATCH', tokenA, edit, { 'If-Match': '' })).status, 428);
+      assert.equal((await request(path, 'DELETE', tokenA, undefined, { 'If-Match': '1' })).status, 428);
+      assert.equal((await request(path, 'PATCH', tokenB, edit)).status, 404);
+      const changed = await (await request(path, 'PATCH', tokenA, edit)).json();
+      assert.equal(changed.version, 2);
+      assert.equal(changed.title, edit.title);
+      assert.equal(changed.userId, note.userId);
+      assert.equal((await request(path, 'PATCH', tokenA, { title: 'Stale', body: 'Old draft' })).status, 409);
+      assert.equal((await request(path, 'DELETE', tokenA)).status, 409);
+      assert.equal((await request(path, 'GET', tokenB)).status, 404);
+      assert.equal((await (await request(path, 'GET', tokenA)).json()).title, edit.title);
+      assert.equal((await request(path, 'DELETE', tokenA, undefined, { 'If-Match': '"2"' })).status, 204);
+      assert.equal((await request(path, 'PATCH', tokenA, edit)).status, 404);
+    });
+    await t.test('deduplicates concurrent deliberate creation retries by owner and retains deletion tombstones', async () => {
+      const key = randomUUID();
+      const headers = { 'Idempotency-Key': key };
+      const input = { title: 'Retry once', body: 'Synthetic retry evidence' };
+      const replies = await Promise.all(Array.from({ length: 5 }, (_, index) =>
+        request('/api/notes', 'POST', tokenA, input, { 'Idempotency-Key': index % 2 ? key.toUpperCase() : key })));
+      assert.equal(replies.filter(reply => reply.status === 201).length, 1);
+      assert.ok(replies.every(reply => reply.status === 200 || reply.status === 201));
+      const records: FieldNoteRecord[] = await Promise.all(replies.map(reply => reply.json()));
+      assert.equal(new Set(records.map(note => note.id)).size, 1);
+      const replay = await request('/api/notes', 'POST', tokenA, input, headers);
+      assert.equal(replay.headers.get('Idempotency-Replayed'), 'true');
+      assert.equal((await request('/api/notes', 'POST', tokenA, { ...input, body: 'Different' }, headers)).status, 409);
+      const other = await (await request('/api/notes', 'POST', tokenB, input, headers)).json();
+      assert.notEqual(other.id, records[0].id);
+      assert.equal((await request('/api/notes', 'POST', tokenA, input, { 'Idempotency-Key': 'invalid' })).status, 400);
+      await request(`/api/notes/${records[0].id}`, 'DELETE', tokenA);
+      assert.equal((await request('/api/notes', 'POST', tokenA, input, headers)).status, 410);
+      await database.query('UPDATE field_notes.note_request SET expires_at = clock_timestamp() - interval \'1 second\' WHERE owner_id = $1 AND request_key = $2',
+        [records[0].userId, key]);
+      const renewed = await request('/api/notes', 'POST', tokenA, input, headers);
+      assert.equal(renewed.status, 201);
+      assert.notEqual((await renewed.json()).id, records[0].id);
+    });
     await t.test('reports an uncertain write after a committed PostgreSQL save loses its response without retrying', async () => {
       const token = await issue(randomUUID());
+      const input = { title: 'Committed response lost', body: 'Synthetic retry scenario' };
+      const key = { 'Idempotency-Key': randomUUID() };
       let saves = 0;
       let committed: FieldNoteRecord | undefined;
       let failure: unknown;
       const dropped = createServer((_req, res) => {
         saves++;
-        void createNote(token, 'Committed response lost').then(note => {
+        void request('/api/notes', 'POST', token, input, key).then(async response => {
+          assert.equal(response.status, 201);
+          const note: unknown = await response.json();
+          assert.ok(isNote(note));
           committed = note;
           // Deliberately never forward the successful response to the browser.
         }).catch(error => {
@@ -238,6 +311,10 @@ test('PostgreSQL application scenarios', { timeout: 240_000 }, async t => {
         const refreshed = await page(token);
         assert.deepEqual(refreshed.items.map(note => note.id), [committed.id]);
         assert.equal(saves, 1, 'Timeouts must never automatically retry a write.');
+        const deliberateRetry = await request('/api/notes', 'POST', token, input, key);
+        assert.equal(deliberateRetry.status, 200);
+        assert.equal((await deliberateRetry.json()).id, committed.id);
+        assert.equal((await page(token)).items.length, 1, 'A deliberate same-key retry must not duplicate the committed note.');
       } finally {
         dropped.closeAllConnections();
         await new Promise<void>((resolve, reject) => dropped.close(error => error ? reject(error) : resolve()));
@@ -247,7 +324,7 @@ test('PostgreSQL application scenarios', { timeout: 240_000 }, async t => {
       const note = await createNote(tokenA, 'Additive compatibility');
       const additiveSql = 'ALTER TABLE field_notes.note ADD COLUMN recovery_marker text';
       const expanded: Migration = {
-        version: '004_expand.sql', sql: additiveSql, checksum: createHash('sha256').update(additiveSql).digest('hex'),
+        version: '005_expand.sql', sql: additiveSql, checksum: createHash('sha256').update(additiveSql).digest('hex'),
       };
       const client = await database.connect();
       try {
@@ -272,7 +349,8 @@ test('PostgreSQL application scenarios', { timeout: 240_000 }, async t => {
     await appPool.end();
     appPool = undefined;
     await t.test('restores note data, creation timestamps, history and restricted grants', async () => {
-      const expectedRows = await database.query('SELECT id, title, body, resolved, owner_id, created_at FROM field_notes.note ORDER BY id');
+      const expectedRows = await database.query('SELECT id, title, body, resolved, owner_id, created_at, version FROM field_notes.note ORDER BY id');
+      const expectedRequests = await database.query('SELECT * FROM field_notes.note_request ORDER BY owner_id, request_key');
       const expectedHistory = await database.query('SELECT version, checksum FROM field_notes.schema_migrations ORDER BY version');
       const dump = execFileSync('docker', ['exec', container, 'pg_dump', '-U', 'postgres', '-d', 'postgres',
         '--format=custom', '--schema=field_notes'], { timeout: 30_000 });
@@ -281,8 +359,10 @@ test('PostgreSQL application scenarios', { timeout: 240_000 }, async t => {
         '--exit-on-error', '--no-owner'], { input: dump, timeout: 30_000 });
       const restored = new Pool({ ...config, database: 'restore_probe', user: 'fieldnotes_app', password: appPassword });
       try {
-        assert.deepEqual((await restored.query('SELECT id, title, body, resolved, owner_id, created_at FROM field_notes.note ORDER BY id')).rows,
+        assert.deepEqual((await restored.query('SELECT id, title, body, resolved, owner_id, created_at, version FROM field_notes.note ORDER BY id')).rows,
           expectedRows.rows, 'Dump/restore must preserve all note data and role read grants.');
+        assert.deepEqual((await restored.query('SELECT * FROM field_notes.note_request ORDER BY owner_id, request_key')).rows,
+          expectedRequests.rows, 'Restore must preserve active retry keys and role grants.');
         assert.deepEqual((await restored.query('SELECT version, checksum FROM field_notes.schema_migrations ORDER BY version')).rows,
           expectedHistory.rows, 'Restore must preserve immutable migration history.');
         await assert.rejects(restored.query('DELETE FROM field_notes.schema_migrations'), /permission denied/);

@@ -10,7 +10,7 @@ import unittest
 import urllib.error
 import urllib.request
 import uuid
-from urllib.parse import unquote
+from urllib.parse import parse_qs
 from playwright.sync_api import sync_playwright, expect, Error as PlaywrightError
 
 
@@ -35,7 +35,10 @@ class BrowserTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.playwright = sync_playwright().start()
-        cls.browser = cls.playwright.chromium.launch(
+        cls.engine = os.environ.get("BROWSER_ENGINE", "chromium")
+        if cls.engine not in ("chromium", "firefox", "webkit"):
+            raise RuntimeError("BROWSER_ENGINE must be chromium, firefox or webkit.")
+        cls.browser = getattr(cls.playwright, cls.engine).launch(
             headless=True, slow_mo=250 if os.environ.get("LAB_DOCS_CAPTURE") == "true" else 0)
 
     @classmethod
@@ -59,6 +62,7 @@ class BrowserTests(unittest.TestCase):
         self.fail_list = False
         self.unauthorized = False
         self.saves = 0
+        self.saved_keys = {}
         self.cursors = {}
         self.reference = "11111111-1111-4111-8111-111111111111"
         # Network fixtures exist only in the browser test, never in the app.
@@ -68,6 +72,7 @@ class BrowserTests(unittest.TestCase):
 
     def tearDown(self):
         video = self.page.video if self.capture else None
+        self.page.close()
         self.context.close()
         if video:
             video.save_as(self.media / "walkthrough.webm")
@@ -76,6 +81,8 @@ class BrowserTests(unittest.TestCase):
     def api(self, route):
         request = route.request
         path = request.url.split("/api/", 1)[1]
+        resource, _, query = path.partition("?")
+        parameters = parse_qs(query)
         status = 200
         if path == "config":
             body = {"tenantId": self.reference, "clientId": self.reference}
@@ -84,22 +91,39 @@ class BrowserTests(unittest.TestCase):
         elif path == "me":
             body = {"displayName": "Browser fixture"}
         elif request.method == "POST":
-            note = self.commit_note(request.post_data_json)
-            status, body = 201, note
+            key = request.headers.get("idempotency-key")
+            replayed = key in self.saved_keys if key else False
+            note = self.commit_note(request.post_data_json, key)
+            status, body = (200 if replayed else 201), note
         elif request.method == "PATCH":
             note = next(note for note in self.notes if note["id"] == path.split("/")[-1])
-            note["resolved"] = request.post_data_json["resolved"]
-            body = note
+            if request.headers.get("if-match") != f'"{note["version"]}"':
+                status, body = 409, {"error": "This note changed in another session. Load the latest version."}
+            else:
+                note.update(request.post_data_json)
+                note["version"] += 1
+                body = note
         elif request.method == "DELETE":
+            note = next(note for note in self.notes if note["id"] == path.split("/")[-1])
+            if request.headers.get("if-match") != f'"{note["version"]}"':
+                route.fulfill(status=409, content_type="application/json",
+                              body='{"error":"This note changed. Refresh before deleting."}')
+                return
             self.notes = [note for note in self.notes if note["id"] != path.split("/")[-1]]
             route.fulfill(status=204)
             return
+        elif resource.startswith("notes/"):
+            body = next(note for note in self.notes if note["id"] == resource.split("/")[-1])
         elif self.fail_list:
             status, body = 503, {"error": "Database temporarily unavailable."}
         else:
             items = self.notes
-            if "?after=" in path:
-                remaining = self.cursors[unquote(path.split("?after=", 1)[1])]
+            search = parameters.get("q", [""])[0].lower()
+            state = parameters.get("status", ["all"])[0]
+            items = [note for note in items if search in (note["title"] + "\n" + note["body"]).lower()
+                     and (state == "all" or note["resolved"] == (state == "resolved"))]
+            if "after" in parameters:
+                remaining = self.cursors[parameters["after"][0]]
                 items = [note for note in items if note["id"] in remaining]
             cursor = None
             if len(items) > 25:
@@ -109,10 +133,14 @@ class BrowserTests(unittest.TestCase):
         route.fulfill(status=status, content_type="application/json",
                       headers={"X-Request-ID": self.reference}, body=json.dumps(body))
 
-    def commit_note(self, value):
+    def commit_note(self, value, key=None):
+        if key and key in self.saved_keys:
+            return next(note for note in self.notes if note["id"] == self.saved_keys[key])
         self.saves += 1
-        note = dict(value, id=str(uuid.uuid4()), resolved=False, userId="fixture-owner")
+        note = dict(value, id=str(uuid.uuid4()), resolved=False, userId="fixture-owner", version=1)
         self.notes.insert(0, note)
+        if key:
+            self.saved_keys[key] = note["id"]
         return note
 
     def open(self):
@@ -121,6 +149,8 @@ class BrowserTests(unittest.TestCase):
         expect(self.page.get_by_role("button", name="Sign in with Microsoft Entra")).to_be_enabled()
 
     def sign_in(self):
+        for note in self.notes:
+            note.setdefault("version", 1)
         self.page.get_by_role("button", name="Sign in with Microsoft Entra").click()
         expect(self.page.get_by_text("Browser fixture", exact=True)).to_be_visible()
         expect(self.page.get_by_label("Observation title")).to_be_enabled()
@@ -147,6 +177,212 @@ class BrowserTests(unittest.TestCase):
         self.page.get_by_role("button", name="Sign out", exact=True).click()
         expect(self.page.get_by_label("Observation title")).to_be_disabled()
         expect(self.page.get_by_text("Not signed in", exact=True)).to_be_visible()
+
+    def test_browser_smoke_filters_edit_and_exports_all_pages(self):
+        self.notes = [{"id": str(uuid.uuid4()), "title": f"Note {i}", "body": "Private details",
+                       "resolved": i % 2 == 0, "userId": "fixture-owner"} for i in range(60)]
+        self.open()
+        self.sign_in()
+        self.page.get_by_label("Search title or details").fill("Note")
+        self.page.get_by_label("Status", exact=True).select_option("resolved")
+        self.page.get_by_role("button", name="Apply filters").click()
+        expect(self.page.locator("#notes h3")).to_have_count(25)
+        self.page.get_by_role("button", name="Load next 25").click()
+        expect(self.page.locator("#notes h3")).to_have_count(30)
+        self.page.get_by_role("button", name="Edit", exact=True).first.click()
+        self.page.get_by_label("Observation title").fill("Note <script> **edited**")
+        self.page.get_by_label("Details", exact=True).fill("Updated private details")
+        self.page.get_by_role("button", name="Save changes").click()
+        expect(self.page.get_by_role("heading", name="Note <script> **edited**")).to_be_visible()
+        expect(self.page.locator("#notes h3")).to_have_count(30)
+        self.assertEqual(self.notes[0]["version"], 2)
+        for format_name in ("json", "markdown"):
+            self.page.get_by_label("Export format").select_option(format_name)
+            self.page.once("dialog", lambda dialog: dialog.accept())
+            with self.page.expect_download() as pending:
+                self.page.get_by_role("button", name="Export entire notebook").click()
+            content = Path(pending.value.path()).read_text(encoding="utf-8")
+            self.assertNotIn("fixture-owner", content)
+            if format_name == "json":
+                self.assertEqual(len(json.loads(content)["notes"]), 60)
+            else:
+                self.assertIn("&lt;script&gt;", content)
+                self.assertNotIn("<script>", content)
+            expect(self.page.locator("#notes h3")).to_have_count(30)
+
+    def test_edit_conflict_preserves_draft_until_explicit_reload(self):
+        self.notes = [{"id": str(uuid.uuid4()), "title": "Original", "body": "Original details",
+                       "resolved": False, "userId": "fixture-owner"}]
+        self.open()
+        self.sign_in()
+        self.page.get_by_role("button", name="Edit", exact=True).click()
+        self.page.get_by_label("Observation title").fill("My unsaved edit")
+        self.notes[0].update(title="Other tab", version=2)
+        self.page.get_by_role("button", name="Save changes").click()
+        expect(self.page.get_by_role("status")).to_contain_text("changed in another session")
+        expect(self.page.get_by_label("Observation title")).to_have_value("My unsaved edit")
+        self.page.once("dialog", lambda dialog: dialog.dismiss())
+        self.page.get_by_role("button", name="Load latest note").click()
+        expect(self.page.get_by_label("Observation title")).to_have_value("My unsaved edit")
+        # A cancelled recovery must remain available, with no silent draft loss.
+        self.page.once("dialog", lambda dialog: dialog.accept())
+        self.page.get_by_role("button", name="Load latest note").click()
+        expect(self.page.get_by_label("Observation title")).to_have_value("Other tab")
+        self.page.get_by_label("Details", exact=True).fill("Reviewed latest version")
+        self.page.get_by_role("button", name="Save changes").click()
+        expect(self.page.get_by_role("status")).to_have_text("Note saved.")
+        self.assertEqual(self.notes[0]["version"], 3)
+
+    def test_filtered_toggle_restores_focus_to_adjacent_note(self):
+        self.notes = [{"id": str(uuid.uuid4()), "title": f"Open note {i}", "body": "Details",
+                       "resolved": False, "userId": "fixture-owner"} for i in range(2)]
+        self.open()
+        self.sign_in()
+        self.page.get_by_label("Status", exact=True).select_option("open")
+        self.page.get_by_role("button", name="Apply filters").click()
+        self.page.get_by_role("button", name="Resolve", exact=True).first.focus()
+        self.page.keyboard.press("Enter")
+        expect(self.page.locator("#notes h3")).to_have_count(1)
+        expect(self.page.get_by_role("button", name="Resolve", exact=True)).to_be_focused()
+        self.page.keyboard.press("Enter")
+        expect(self.page.locator("#notes h3")).to_have_count(0)
+        expect(self.page.get_by_label("Observation title")).to_be_focused()
+
+    def test_export_cancellation_and_failed_later_page_download_nothing(self):
+        self.notes = [{"id": str(uuid.uuid4()), "title": f"Private note {i}", "body": "Details",
+                       "resolved": False, "userId": "fixture-owner"} for i in range(26)]
+        self.open()
+        self.sign_in()
+        downloads, reads = [], []
+        self.page.on("download", lambda download: downloads.append(download))
+
+        def fail_second_page(route):
+            reads.append(route.request.url)
+            if len(reads) == 2:
+                route.fulfill(status=503, content_type="application/json",
+                              body='{"error":"Export unavailable."}')
+            else:
+                self.api(route)
+
+        self.page.route("**/api/notes*", fail_second_page)
+        self.page.once("dialog", lambda dialog: dialog.dismiss())
+        self.page.get_by_role("button", name="Export entire notebook").click()
+        self.assertEqual(reads, [])
+        self.assertEqual(downloads, [])
+        self.page.once("dialog", lambda dialog: dialog.accept())
+        self.page.get_by_role("button", name="Export entire notebook").click()
+        expect(self.page.get_by_role("status")).to_contain_text("Export unavailable.")
+        self.assertEqual(len(reads), 2)
+        self.assertEqual(downloads, [])
+        expect(self.page.locator("#notes h3")).to_have_count(25)
+
+    def test_offline_refresh_retains_loaded_notes_and_draft_without_write_replay(self):
+        self.notes = [{"id": str(uuid.uuid4()), "title": "Already saved", "body": "Details",
+                       "resolved": False, "userId": "fixture-owner"}]
+        self.open()
+        self.sign_in()
+        self.page.get_by_label("Observation title").fill("Unsaved offline draft")
+        reads = []
+
+        def disconnect_once(route):
+            reads.append(route.request.method)
+            if len(reads) == 1:
+                route.abort("internetdisconnected")
+            else:
+                self.api(route)
+
+        self.page.evaluate("Object.defineProperty(navigator, 'onLine', {value: false, configurable: true})")
+        self.page.route("**/api/notes?*", disconnect_once)
+        self.page.get_by_role("button", name="Refresh", exact=True).click()
+        expect(self.page.get_by_role("status")).to_contain_text("You are offline")
+        expect(self.page.get_by_label("Observation title")).to_have_value("Unsaved offline draft")
+        expect(self.page.locator("#notes h3")).to_have_count(1)
+        self.assertEqual(reads, ["GET"])
+        self.page.evaluate("Object.defineProperty(navigator, 'onLine', {value: true, configurable: true})")
+        self.page.get_by_role("button", name="Refresh notebook").click()
+        expect(self.page.get_by_role("status")).to_contain_text("loaded")
+        self.assertEqual(reads, ["GET", "GET"])
+        self.assertEqual(self.saves, 0)
+
+    def test_deliberate_retry_reuses_key_without_duplicate_note(self):
+        self.open()
+        self.sign_in()
+        keys = []
+
+        def lose_first_response(route):
+            if route.request.method != "POST":
+                self.api(route)
+                return
+            key = route.request.headers.get("idempotency-key")
+            keys.append(key)
+            if len(keys) == 1:
+                self.commit_note(route.request.post_data_json, key)
+                route.abort("connectionreset")
+            else:
+                self.api(route)
+
+        self.page.route("**/api/notes", lose_first_response)
+        self.page.get_by_label("Observation title").fill("Saved but disconnected")
+        self.page.get_by_label("Details", exact=True).fill("One deliberate retry")
+        self.page.get_by_role("button", name="Save note").click()
+        expect(self.page.get_by_role("status")).to_contain_text("may have completed")
+        self.assertEqual(self.saves, 1)
+        self.page.get_by_role("button", name="Refresh notebook").click()
+        expect(self.page.locator("#notes h3")).to_have_count(1)
+        self.page.get_by_role("button", name="Save note").click()
+        expect(self.page.get_by_role("status")).to_have_text("Note saved.")
+        self.assertEqual(len(keys), 2)
+        self.assertTrue(keys[0])
+        self.assertEqual(keys[0], keys[1])
+        self.assertEqual(self.saves, 1)
+        expect(self.page.locator("#notes h3")).to_have_count(1)
+
+    def test_throttle_waits_without_replaying_and_keeps_draft_editable(self):
+        self.open()
+        self.sign_in()
+        calls = []
+
+        def throttle(route):
+            calls.append(route)
+            if len(calls) == 1:
+                route.fulfill(status=429, content_type="application/json",
+                              headers={"Retry-After": "1"}, body='{"error":"Too many requests."}')
+            else:
+                self.api(route)
+
+        self.page.route("**/api/notes?*", throttle)
+        self.page.get_by_role("button", name="Refresh", exact=True).click()
+        expect(self.page.get_by_role("status")).to_contain_text("Wait 1 seconds")
+        expect(self.page.get_by_role("button", name="Refresh", exact=True)).to_be_disabled()
+        self.page.get_by_label("Observation title").fill("Keep typing while throttled")
+        expect(self.page.get_by_role("button", name="Refresh notebook")).to_be_enabled(timeout=4000)
+        self.assertEqual(len(calls), 1)
+        self.page.get_by_role("button", name="Refresh notebook").click()
+        expect(self.page.get_by_role("status")).to_contain_text("loaded")
+        expect(self.page.get_by_label("Observation title")).to_have_value("Keep typing while throttled")
+        self.assertEqual(len(calls), 2)
+
+    def test_browser_smoke_accessibility_and_mobile_layout(self):
+        self.notes = [{"id": str(uuid.uuid4()), "title": "Accessible notebook", "body": "Synthetic details",
+                       "resolved": False, "userId": "fixture-owner"}]
+        self.open()
+        axe = Path(__file__).resolve().parents[2] / "node_modules" / "axe-core" / "axe.min.js"
+        self.page.add_script_tag(path=str(axe))
+        for state in ("signed out", "signed in", "editing"):
+            if state == "signed in":
+                self.sign_in()
+            elif state == "editing":
+                self.page.get_by_role("button", name="Edit", exact=True).click()
+            violations = self.page.evaluate("""async () => {
+              const results = await axe.run(document, {runOnly: {
+                type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']}});
+              return results.violations.map(v => ({id: v.id, help: v.help, nodes: v.nodes.map(n => n.target)}));
+            }""")
+            self.assertEqual(violations, [], f"{self.engine} {state}: {violations}")
+        self.page.set_viewport_size({"width": 375, "height": 812})
+        self.assertTrue(self.page.evaluate(
+            "document.documentElement.scrollWidth <= window.innerWidth"), "Mobile layout must not scroll horizontally.")
+        expect(self.page.get_by_role("button", name="Save changes")).to_be_visible()
 
     def test_pagination_loading_and_correlated_failure(self):
         self.notes = [{"id": str(uuid.uuid4()), "title": f"Note {i}", "body": "Details",
@@ -421,7 +657,7 @@ class BrowserTests(unittest.TestCase):
         self.page.get_by_role("button", name="Save note").evaluate("(button) => button.click()")
         self.assertEqual(len(pending), 1)
         self.notes = [{"id": str(uuid.uuid4()), "title": "Pending note", "body": "Pending details",
-                       "resolved": False, "userId": "fixture-owner"}]
+                       "resolved": False, "userId": "fixture-owner", "version": 1}]
         pending[0].fulfill(status=201, content_type="application/json", body=json.dumps(self.notes[0]))
         expect(self.page.get_by_role("heading", name="Pending note")).to_be_visible()
         expect(self.page.get_by_role("button", name="Save note")).to_be_enabled()
@@ -435,6 +671,12 @@ class BrowserTests(unittest.TestCase):
         self.page.wait_for_load_state("networkidle")
         expect(self.page.get_by_role("status")).to_contain_text(self.reference)
         expect(self.page.get_by_role("button", name="Sign in with Microsoft Entra")).to_be_disabled()
+        expect(self.page.get_by_role("button", name="Retry configuration")).to_be_enabled()
+        self.page.unroute("**/api/**")
+        self.page.route("**/api/**", self.api)
+        self.page.get_by_role("button", name="Retry configuration").click()
+        expect(self.page.get_by_role("button", name="Sign in with Microsoft Entra")).to_be_enabled()
+        expect(self.page.get_by_role("button", name="Retry configuration")).to_be_hidden()
 
 
 if __name__ == "__main__":
@@ -461,7 +703,13 @@ if __name__ == "__main__":
                     time.sleep(0.5)
             else:
                 raise RuntimeError("The browser-test server did not become ready.")
-        result = unittest.main(exit=False)
+        if os.environ.get("BROWSER_SMOKE_ONLY") == "true":
+            selected = [name for name in unittest.defaultTestLoader.getTestCaseNames(BrowserTests)
+                        if name.startswith("test_browser_smoke_")
+                        or name == "test_create_resolve_reopen_delete_and_sign_out"]
+            result = unittest.main(argv=[sys.argv[0], *[f"BrowserTests.{name}" for name in selected]], exit=False)
+        else:
+            result = unittest.main(exit=False)
         sys.exit(not result.result.wasSuccessful())
     finally:
         if server is not None:

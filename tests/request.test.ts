@@ -2,7 +2,43 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
-import { ApiError, request } from '../src/web/request.ts';
+import { ApiError, request, retryAfter } from '../src/web/request.ts';
+
+test('throttling exposes Retry-After seconds and dates without replaying the request', async t => {
+  const now = Date.parse('2026-01-01T00:00:00Z');
+  assert.equal(retryAfter('2', now), 2000);
+  assert.equal(retryAfter('Thu, 01 Jan 2026 00:01:00 GMT', now), 60_000);
+  for (const value of [null, 'invalid', '-1', 'Infinity']) assert.equal(retryAfter(value, now), 60_000);
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    calls++;
+    return Response.json({ error: 'Too many requests.' }, { status: 429, headers: { 'Retry-After': '2' } });
+  });
+  await assert.rejects(request('/api/notes', { method: 'POST' }), error =>
+    error instanceof ApiError && error.status === 429 && error.retryAfterMs === 2000
+    && error.message.includes('Wait 2 seconds'));
+  assert.equal(calls, 1);
+});
+
+test('read connection failures provide an explicit refresh path', async t => {
+  t.mock.method(globalThis, 'fetch', async () => { throw new TypeError('fetch failed'); });
+  await assert.rejects(request('/api/notes'), /Check your connection, then refresh/);
+});
+
+test('malformed throttled responses retain their retry delay', async t => {
+  t.mock.method(globalThis, 'fetch', async () => new Response('{broken', {
+    status: 429, headers: { 'Content-Type': 'application/json', 'Retry-After': '5' },
+  }));
+  await assert.rejects(request('/api/notes'), error =>
+    error instanceof ApiError && error.status === 429 && error.retryAfterMs === 5000);
+});
+
+test('externally cancelled writes retain uncertain-outcome guidance', async t => {
+  t.mock.method(globalThis, 'fetch', (_path: string, options: RequestInit) =>
+    Promise.reject(options.signal!.reason));
+  await assert.rejects(request('/api/notes', { method: 'PATCH', signal: AbortSignal.abort() }),
+    /Request cancelled.*may have completed/);
+});
 
 test('frontend API failures preserve only a validated request reference', async t => {
   const id = '11111111-1111-4111-8111-111111111111';

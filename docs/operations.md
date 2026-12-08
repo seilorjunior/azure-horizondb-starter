@@ -35,8 +35,67 @@ New inserts appear on refresh or immediately after your own successful save;
 they do not shift an existing cursor's remaining pages. This is keyset
 pagination, not a transactionally frozen snapshot.
 
-Existing deployments need administrator apply mode for migration 002 before
-running the new image. Do not edit migration 001 or bypass the history check.
+Existing deployments need administrator apply mode through migration
+`003_notebook_features.sql` before running this image. It adds `version` to notes
+and an owner-scoped retry-key table. Do not edit earlier migrations or bypass
+the history check. Deploy the API and frontend together: older clients without
+version preconditions cannot mutate notes against the new API.
+Drain older API writers rather than splitting traffic between old/new images:
+older code does not increment note versions. Direct database writers must also
+follow the version contract; this is not a mixed-version, zero-downtime rollout
+protocol.
+
+### Search, edits and deliberate retries
+
+`GET /api/notes` accepts `q` (literal, case-insensitive title/details substring,
+at most 120 characters) and `status=all|open|resolved`. `%` and `_` are literal,
+not SQL wildcards. Continuations must pass the same normalized filters alongside
+`after`; changing filters invalidates the cursor. Earlier cursor formats require
+a refresh. Search uses the existing owner/order index plus substring filtering,
+not an unmeasured full-text extension; see the [baseline](performance.md).
+
+Records include a positive integer `version`. `GET /api/notes/:id` loads the latest
+owned note. PATCH accepts either `{ "title": "...", "body": "..." }` or
+`{ "resolved": true }`; PATCH and DELETE require `If-Match: "1"` (replace `1`
+with the loaded version). Missing/invalid preconditions return 428, stale
+owned versions return 409, and missing/other-owner notes return 404. Every
+successful PATCH increments the version atomically, without changing creation
+order. A conflict does not overwrite the saved note or silently discard a draft.
+
+POST optionally accepts a UUID `Idempotency-Key`. The UI always supplies one.
+Within 24 hours, the same owner/key and normalized title/body create at most one
+note, including concurrent retries. The first response is 201; replay returns
+200 with `Idempotency-Replayed: true` and the **current** note (including later
+edits), not a frozen copy of its original content. Reusing an active key with
+different content returns 409. A deleted note returns 410 instead of being
+recreated during that window. Other owners have independent key namespaces.
+Keys expire after 24 hours and may then create a new note; they are not permanent
+duplicate protection. The UI refuses an expired in-memory retry and never
+replays a write automatically. Reloading/signing out loses the in-memory key:
+refresh and reconcile before submitting a recovered draft as a new operation.
+
+The retry table stores a payload hash, note ID and expiry, not a second copy of
+note text. Each keyed save removes at most 100 expired records for that owner.
+This is lazy expiry, **not** guaranteed physical deletion after 24 hours.
+For inactive owners, schedule an approved maintenance sweep in bounded batches,
+for example the following query, repeated until no rows are deleted. Do not log
+its keys/owners or grant schema-administration privileges to the API:
+
+```sql
+DELETE FROM field_notes.note_request
+WHERE expires_at <= clock_timestamp()
+  AND (owner_id, request_key) IN (
+    SELECT owner_id, request_key FROM field_notes.note_request
+    WHERE expires_at <= clock_timestamp()
+    ORDER BY expires_at LIMIT 1000 FOR UPDATE SKIP LOCKED
+  );
+```
+
+Exports traverse unfiltered owner-scoped pages and download only after all pages
+succeed. They omit `userId`; Markdown escapes note-supplied markup. Exports are
+not transactionally frozen snapshots: pause edits in other tabs while exporting.
+The 10,000-note/400-page safety limit fails explicitly without downloading a
+partial file. Downloaded files remain private data outside the app's controls.
 
 ### Ordinary app update
 

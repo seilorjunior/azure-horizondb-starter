@@ -1,34 +1,12 @@
 import express, { type ErrorRequestHandler } from 'express';
 import { rateLimit, type Options } from 'express-rate-limit';
 import type { Pool } from 'pg';
-import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { noteInput, type FieldNoteRecord } from '../shared/notes.js';
 import type { Caller } from './auth.js';
 import { databaseAction, databaseErrorCode, logEvent, requestTelemetry, type LogEvent } from './telemetry.js';
 
-const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-const columns = 'id, title, body, resolved, owner_id AS "userId"';
-
-function parseCursor(value: unknown): [string, string] {
-  const invalid = () => new Error('after must be a valid notes cursor. Refresh to restart pagination.');
-  if (typeof value !== 'string' || value.length > 200 || !/^[A-Za-z0-9_-]+$/.test(value)) throw invalid();
-  const decoded = Buffer.from(value, 'base64url');
-  if (decoded.toString('base64url') !== value) throw invalid();
-  let parts: unknown;
-  try {
-    parts = JSON.parse(decoded.toString('utf8'));
-  } catch {
-    throw invalid();
-  }
-  if (!Array.isArray(parts) || parts.length !== 2
-    || typeof parts[0] !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/.test(parts[0])
-    || typeof parts[1] !== 'string' || !uuid.test(parts[1])) throw invalid();
-  const milliseconds = `${parts[0].slice(0, 23)}Z`;
-  const date = new Date(milliseconds);
-  if (!Number.isFinite(date.getTime()) || date.getUTCFullYear() < 1 || date.toISOString() !== milliseconds) throw invalid();
-  return [parts[0], parts[1]];
-}
+import { createNote, listNotes, noteFilters, noteColumns as columns, NoteRequestError, NoteQueryError, uuid } from './notes.js';
 
 export function createApp(
   pool: Pool,
@@ -95,31 +73,23 @@ export function createApp(
     res.json(caller);
   });
   app.get('/api/notes', async (req, res) => {
-    let after: [string, string] | undefined;
+    let filters: ReturnType<typeof noteFilters>;
     try {
-      if (req.query.after !== undefined) after = parseCursor(req.query.after);
+      filters = noteFilters(req.query);
     } catch (error) {
-      res.status(400).json({ error: error instanceof Error ? error.message : 'Invalid notes cursor.' });
+      res.status(400).json({ error: error instanceof Error ? error.message : 'Invalid search.' });
       return;
     }
     const caller: Caller = res.locals.caller;
-    // Keep PostgreSQL microseconds intact: JavaScript Date would truncate the cursor.
-    const result = await pool.query<FieldNoteRecord & { cursor_time: string }>(
-      `SELECT ${columns},
-         to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time
-       FROM field_notes.note
-       WHERE owner_id = $1
-         AND ($2::timestamptz IS NULL OR (created_at, id) < ($2::timestamptz, $3::uuid))
-       ORDER BY created_at DESC, id DESC LIMIT 26`,
-      [caller.owner, after?.[0] ?? null, after?.[1] ?? null],
-    );
-    const items = result.rows.slice(0, 25);
-    const last = items.at(-1);
-    res.json({
-      items: items.map(({ cursor_time: _time, ...note }) => note),
-      nextCursor: result.rows.length > 25 && last
-        ? Buffer.from(JSON.stringify([last.cursor_time, last.id])).toString('base64url') : null,
-    });
+    try {
+      res.json(await listNotes(pool, caller.owner, filters, req.query.after));
+    } catch (error) {
+      if (error instanceof NoteQueryError) {
+        res.status(400).json({ error: error.message });
+        return;
+      }
+      throw error;
+    }
   });
   app.post('/api/notes', async (req, res) => {
     let input: ReturnType<typeof noteInput>;
@@ -130,12 +100,19 @@ export function createApp(
       return;
     }
     const caller: Caller = res.locals.caller;
-    const result = await pool.query(
-      `INSERT INTO field_notes.note (id, owner_id, title, body)
-       VALUES ($1, $2, $3, $4) RETURNING ${columns}`,
-      [randomUUID(), caller.owner, input.title, input.body],
-    );
-    res.status(201).json(result.rows[0]);
+    const key = req.get('Idempotency-Key');
+    if (key !== undefined && !uuid.test(key)) {
+      res.status(400).json({ error: 'Idempotency-Key must be a UUID.' });
+      return;
+    }
+    try {
+      const { note, replayed } = await createNote(pool, caller.owner, input, key?.toLowerCase());
+      res.setHeader('Idempotency-Replayed', String(replayed));
+      res.status(replayed ? 200 : 201).json(note);
+    } catch (error) {
+      if (!(error instanceof NoteRequestError)) throw error;
+      res.status(error.status).json({ error: error.message });
+    }
   });
   app.param('id', (_req, res, next, id: string) => {
     if (!uuid.test(id)) {
@@ -144,21 +121,48 @@ export function createApp(
     }
     next();
   });
+  app.get('/api/notes/:id', async (req, res) => {
+    const caller: Caller = res.locals.caller;
+    const result = await pool.query<FieldNoteRecord>(
+      `SELECT ${columns} FROM field_notes.note WHERE id = $1 AND owner_id = $2`, [req.params.id, caller.owner]);
+    if (!result.rowCount) { res.status(404).json({ error: 'Note not found.' }); return; }
+    res.json(result.rows[0]);
+  });
+  app.use('/api/notes/:id', (req, res, next) => {
+    if (req.method !== 'PATCH' && req.method !== 'DELETE') { next(); return; }
+    const match = /^"([1-9]\d{0,9})"$/.exec(req.get('If-Match') ?? '');
+    if (!match || Number(match[1]) > 2_147_483_647) {
+      res.status(428).json({ error: 'Supply the note version as a quoted If-Match header. Refresh to load the latest version.' });
+      return;
+    }
+    res.locals.version = Number(match[1]);
+    next();
+  });
   app.patch('/api/notes/:id', async (req, res) => {
     const value: unknown = req.body;
-    if (!value || typeof value !== 'object' || Array.isArray(value)
-      || Object.keys(value).length !== 1 || !('resolved' in value) || typeof value.resolved !== 'boolean') {
-      res.status(400).json({ error: 'Supply only a boolean resolved value. Ownership cannot be changed.' });
+    let input: { title: string; body: string } | undefined;
+    const toggle = !!value && typeof value === 'object' && !Array.isArray(value)
+      && Object.keys(value).length === 1 && 'resolved' in value && typeof value.resolved === 'boolean';
+    try {
+      if (!toggle) input = noteInput(value);
+    } catch (error) {
+      res.status(400).json({ error: error instanceof Error ? error.message : 'Supply title/body or a boolean resolved value.' });
       return;
     }
     const caller: Caller = res.locals.caller;
     const result = await pool.query(
-      `UPDATE field_notes.note SET resolved = $1, updated_at = clock_timestamp()
-       WHERE id = $2 AND owner_id = $3 RETURNING ${columns}`,
-      [value.resolved, req.params.id, caller.owner],
+      `UPDATE field_notes.note SET title = COALESCE($1, title), body = COALESCE($2, body),
+         resolved = COALESCE($3, resolved), version = version + 1, updated_at = clock_timestamp()
+       WHERE id = $4 AND owner_id = $5 AND version = $6 RETURNING ${columns}`,
+      [input?.title ?? null, input?.body ?? null,
+        toggle && value && typeof value === 'object' && 'resolved' in value ? value.resolved : null,
+        req.params.id, caller.owner, res.locals.version],
     );
     if (!result.rowCount) {
-      res.status(404).json({ error: 'Note not found.' });
+      const exists = await pool.query('SELECT 1 FROM field_notes.note WHERE id = $1 AND owner_id = $2',
+        [req.params.id, caller.owner]);
+      res.status(exists.rowCount ? 409 : 404).json({ error: exists.rowCount
+        ? 'This note changed in another session. Load the latest version before trying again.' : 'Note not found.' });
       return;
     }
     res.json(result.rows[0]);
@@ -166,11 +170,14 @@ export function createApp(
   app.delete('/api/notes/:id', async (req, res) => {
     const caller: Caller = res.locals.caller;
     const result = await pool.query(
-      'DELETE FROM field_notes.note WHERE id = $1 AND owner_id = $2',
-      [req.params.id, caller.owner],
+      'DELETE FROM field_notes.note WHERE id = $1 AND owner_id = $2 AND version = $3',
+      [req.params.id, caller.owner, res.locals.version],
     );
     if (!result.rowCount) {
-      res.status(404).json({ error: 'Note not found.' });
+      const exists = await pool.query('SELECT 1 FROM field_notes.note WHERE id = $1 AND owner_id = $2',
+        [req.params.id, caller.owner]);
+      res.status(exists.rowCount ? 409 : 404).json({ error: exists.rowCount
+        ? 'This note changed in another session. Refresh before deleting it.' : 'Note not found.' });
       return;
     }
     res.status(204).end();

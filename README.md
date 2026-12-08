@@ -6,13 +6,18 @@
 **Build an authenticated notebook. Deploy one container with azd. Trace identity,
 private PostgreSQL storage, migrations and request diagnostics end to end.**
 
-**Field Notes** is the included TypeScript workshop app: participants create, list, resolve,
+**Field Notes** is the included TypeScript workshop app: participants create, search, edit, export, resolve,
 reopen and delete their own observations. Microsoft Entra authenticates users;
 the API enforces ownership; Azure HorizonDB stays private.
 
 Notes are listed newest-first. Saving, resolving, reopening or deleting a note
 keeps already loaded pages visible. If a write times out or loses its connection,
 refresh before submitting again: it may already have completed.
+Search matches literal title/details text; All/Open/Resolved filters keep pagination
+owner-scoped. Edits and deletes reject stale versions. Deliberate creation retries
+reuse an in-memory request key for up to 24 hours; failed writes are never replayed
+automatically. JSON/Markdown exports include every saved page (up to 10,000 notes),
+not just the current filters, and require confirmation before downloading private content.
 
 ![Field Notes notebook showing one synthetic browser-test observation](docs/images/field-notes.png)
 
@@ -89,6 +94,7 @@ removes its own isolated PostgreSQL container. No Azure resource is created.
 | [Workshop](docs/workshop.md) | 60-minute exercises, two-account isolation, transactions and aggregation |
 | [Operations](docs/operations.md) | Versioned migrations, rotation, log queries/metrics, troubleshooting and cleanup |
 | [Recovery](docs/recovery.md) | Previous-image recovery, additive-schema compatibility and disposable restore drill |
+| [Performance baseline](docs/performance.md) | Opt-in synthetic query measurements in a disposable local database |
 | [Azure acceptance](docs/acceptance.md) | Opt-in real-token tests, manual browser evidence and cloud gates |
 
 After setting your real `ENTRA_TENANT_ID` and `ENTRA_CLIENT_ID`, `npm run local`

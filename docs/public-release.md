@@ -81,6 +81,43 @@ critical advisories or registry errors; it does not silently pass an unavailable
 audit service. For a public repository, follow GitHub's fork-PR
 workflow approval model rather than executing untrusted code with elevated tokens.
 
+### Release images, SBOM and provenance
+
+Both Node container stages use the same verified manifest digest. Dependabot's
+existing weekly Docker updates propose pin updates for review; do not auto-merge
+them without the ordinary checks. This pins the base image, not the Debian
+package repository used by `apt-get`; it is not a byte-for-byte reproducibility
+claim for every future rebuild.
+
+The separate `release.yml` publishes **only stable published GitHub releases**
+with `vMAJOR.MINOR.PATCH` tags whose commit is on `main`. It does not publish on
+PRs, ordinary pushes or prereleases, and never deploys to Azure. Configure the
+`release` environment with required reviewers/tag restrictions **before**
+publishing a stable release: merely naming an environment in YAML does not
+enable protection. Restrict release/tag creation to maintainers and require
+successful validation/security checks on `main`.
+
+The publishing job alone receives `packages: write` for its ephemeral GitHub
+token and pushes `ghcr.io/<lowercase-owner>/<lowercase-repository>:<release-tag>`.
+Confirm the GHCR package's visibility and repository access separately; source
+visibility does not imply package visibility. BuildKit attaches an SPDX SBOM
+and maximum-mode provenance to the published image index. The job summary records
+the immutable image digest; deploy by that digest, not by a mutable release tag.
+These attestations describe the build, not a vulnerability scan or a separate
+cryptographic GitHub artifact signature.
+
+After an approved publication, inspect the exact digest and its attachments:
+
+```text
+docker buildx imagetools inspect ghcr.io/<owner>/<repository>@sha256:<digest>
+docker buildx imagetools inspect ghcr.io/<owner>/<repository>@sha256:<digest> --format "{{ json .SBOM }}"
+docker buildx imagetools inspect ghcr.io/<owner>/<repository>@sha256:<digest> --format "{{ json .Provenance }}"
+```
+
+Verify provenance identifies the intended source revision and that the SBOM
+covers the final runtime filesystem. Keep evidence with the release. Adding or
+locally validating this workflow does not mean an image has been published.
+
 ## Clean-clone rehearsal
 
 In a new directory, clone the confirmed repo. Do not copy existing `node_modules`,
@@ -126,6 +163,27 @@ Do not create a success badge without its actual successful run or claim
 cloud/workshop readiness while these gates remain incomplete. Label a source
 preview as a GitHub prerelease and list its unverified scenarios. Forks must
 replace repository-specific links/badges.
+
+## Notebook expansion: local evidence (2026-12-08)
+
+| Check | Result |
+| --- | --- |
+| `npm run check` | Pass: application/test/helper types and 61 unit/hook tests |
+| `npm run build` | Pass: compiled API and production Vite frontend |
+| `npm run test:integration` | Pass: 12 PostgreSQL scenarios plus their parent, including owner-scoped search, version conflicts, concurrent/replayed/expired keys and restore |
+| `npm run test:browser` | Pass: 21 Chromium flows, including export cancellation/failure, offline/throttle recovery, filtered keyboard focus and axe checks |
+| Firefox and WebKit selected browser runs | Pass: 3 smoke/accessibility/mobile-layout flows in each engine; see the commands in [local development](local-development.md#browser-and-production-image-checks) |
+| Opt-in `npm run benchmark` | Pass: 25,000 synthetic rows; measured results and limitations in [performance](performance.md) |
+| Release workflow | YAML/Bash, pinned-action references, event scope and permission checks pass locally; publishing/attached attestations not executed |
+| `docker build --tag horizondb-ci .` | Blocked: npm registry TLS handshake failure inside Docker; certificate validation was not disabled |
+
+The base-image digest resolved successfully, but the failed registry download
+means the updated production image and its container smoke remain unverified
+locally. An offline-cache fallback was unavailable for the locked tarballs.
+No image was pushed, no stable release was created, and no Azure deployment or
+real-account cloud acceptance was performed in this expansion.
+
+The following publication snapshots predate this feature expansion.
 
 ## Publication preparation evidence (2026-12-08)
 

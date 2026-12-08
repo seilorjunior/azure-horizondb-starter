@@ -16,6 +16,7 @@ test('live acceptance is opt-in and rejects insecure origins before any network 
 test('acceptance cleans only its generated note, including when cross-owner enforcement fails', async () => {
   for (const wrongOwnerAccess of [false, true]) {
     let deleted = 0;
+    let version = 1;
     const execute: typeof fetch = async (input, init) => {
       assert.equal(init?.redirect, 'error');
       const url = new URL(String(input));
@@ -26,14 +27,19 @@ test('acceptance cleans only its generated note, including when cross-owner enfo
       if (url.pathname === '/api/notes') {
         if (!token) status = 401;
         else if (init?.method === 'POST') {
-          status = 201; body = { id, title: 'Probe', body: 'Probe', resolved: false, userId: 'owner-a' };
+          status = 201; body = { id, title: 'Probe', body: 'Probe', resolved: false, userId: 'owner-a', version };
         } else body = { items: token === 'Bearer token-a'
-          ? [{ id, title: 'Probe', body: 'Probe', resolved: false, userId: 'owner-a' }] : [], nextCursor: null };
+          ? [{ id, title: 'Probe', body: 'Probe', resolved: false, userId: 'owner-a', version }] : [], nextCursor: null };
       }
       if (url.pathname.endsWith(`/${id}`)) {
         if (token === 'Bearer token-b') status = wrongOwnerAccess ? 200 : 404;
-        else if (init?.method === 'DELETE') { deleted++; return new Response(null, { status: 204 }); }
-        else body = { id, title: 'Probe', body: 'Probe', resolved: JSON.parse(String(init?.body)).resolved, userId: 'owner-a' };
+        else if (init?.method === 'DELETE') {
+          assert.equal(new Headers(init.headers).get('If-Match'), `"${version}"`);
+          deleted++; return new Response(null, { status: 204 });
+        } else {
+          assert.equal(new Headers(init?.headers).get('If-Match'), `"${version}"`);
+          body = { id, title: 'Probe', body: 'Probe', resolved: JSON.parse(String(init?.body)).resolved, userId: 'owner-a', version: ++version };
+        }
       }
       return Response.json(body, { status });
     };
