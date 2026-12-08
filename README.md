@@ -45,6 +45,11 @@ No client secret is needed. The deployer needs tenant app-management rights
 separately from Azure RBAC; consent is not auto-granted. Graph identities require
 [separate cleanup](docs/operations.md#cleanup-and-stopping-charges).
 
+**Which environment file?** azd uses `.azure/<environment>/.env` for deployment
+inputs and outputs; [`.env.example`](.env.example) documents the API's runtime
+variables for manual configuration. Bicep maps between them automatically.
+See [environment files and variable mapping](docs/deployment.md#which-environment-file-is-used).
+
 ## Start here
 
 Clone the repository, then follow the guide for your goal:
@@ -92,6 +97,9 @@ Ctrl+C removes only that session's database. See the local guide for equivalent
 PowerShell/Bash entry points and the required Entra redirect URI.
 
 ## Architecture and trust boundaries
+
+[Detailed architecture and component diagrams](.github/modernize/assessment/engines/facts/architecture-diagram.md)
+show the VNet/private endpoint boundary, identity flow, deployment gate and source-level responsibilities.
 
 ```mermaid
 flowchart LR
