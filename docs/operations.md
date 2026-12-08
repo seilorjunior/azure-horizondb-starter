@@ -21,6 +21,23 @@ The first migration retains `CREATE IF NOT EXISTS` so an existing lab schema
 can adopt the baseline. This does **not** detect arbitrary pre-existing schema
 drift; inspect existing databases before adoption.
 
+Migration `002_note_created_at.sql` adds the creation timestamp and the
+`(owner_id, created_at DESC, id DESC)` pagination index. Existing notes receive
+the migration transaction's timestamp; their original creation times cannot be
+reconstructed from `updated_at`. New notes use the database clock, and
+resolve/reopen does not change creation order.
+
+Lists return up to 25 notes newest-first, with UUID as the deterministic
+tie-breaker. Pass `nextCursor` back as the opaque `after` value; it retains
+PostgreSQL timestamp microseconds and still works if its boundary note is
+deleted. Older UUID-only cursors are no longer accepted: refresh to restart.
+New inserts appear on refresh or immediately after your own successful save;
+they do not shift an existing cursor's remaining pages. This is keyset
+pagination, not a transactionally frozen snapshot.
+
+Existing deployments need administrator apply mode for migration 002 before
+running the new image. Do not edit migration 001 or bypass the history check.
+
 ### Ordinary app update
 
 1. `azd env select fieldnotes-dev`.
@@ -83,6 +100,15 @@ Database readiness events carry safe driver codes and suggested actions:
 check migration for `42P01`/`3F000`, credentials/grants for `28P01`/`42501`,
 and DNS/network for `ENOTFOUND`/`ECONNREFUSED`/`ETIMEDOUT`. Do not paste secrets
 into log queries or enable request-body logging to debug.
+
+`migration_failed` events include a bounded `stage` (configuration, manifest,
+connect, begin, lock, bootstrap, history, apply, record, role or commit), the
+validated migration `version` when known, a safe `code`, a diagnostic `category`
+and an operator `action`. A failed rollback also includes `rollbackCode` without
+replacing the original failure stage/code. Manifest/history errors, SQL/schema
+errors, constraints, credentials/grants, network failures and timeouts have
+separate guidance. Raw exception messages, SQL, file paths and passwords are
+never included in these events.
 
 In the configured Log Analytics workspace, use Container Apps console logs:
 

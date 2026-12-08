@@ -3,12 +3,32 @@ import { rateLimit, type Options } from 'express-rate-limit';
 import type { Pool } from 'pg';
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
-import { noteInput } from '../shared/notes.js';
+import { noteInput, type FieldNoteRecord } from '../shared/notes.js';
 import type { Caller } from './auth.js';
 import { databaseAction, databaseErrorCode, logEvent, requestTelemetry, type LogEvent } from './telemetry.js';
 
 const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const columns = 'id, title, body, resolved, owner_id AS "userId"';
+
+function parseCursor(value: unknown): [string, string] {
+  const invalid = () => new Error('after must be a valid notes cursor. Refresh to restart pagination.');
+  if (typeof value !== 'string' || value.length > 200 || !/^[A-Za-z0-9_-]+$/.test(value)) throw invalid();
+  const decoded = Buffer.from(value, 'base64url');
+  if (decoded.toString('base64url') !== value) throw invalid();
+  let parts: unknown;
+  try {
+    parts = JSON.parse(decoded.toString('utf8'));
+  } catch {
+    throw invalid();
+  }
+  if (!Array.isArray(parts) || parts.length !== 2
+    || typeof parts[0] !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/.test(parts[0])
+    || typeof parts[1] !== 'string' || !uuid.test(parts[1])) throw invalid();
+  const milliseconds = `${parts[0].slice(0, 23)}Z`;
+  const date = new Date(milliseconds);
+  if (!Number.isFinite(date.getTime()) || date.getUTCFullYear() < 1 || date.toISOString() !== milliseconds) throw invalid();
+  return [parts[0], parts[1]];
+}
 
 export function createApp(
   pool: Pool,
@@ -75,21 +95,30 @@ export function createApp(
     res.json(caller);
   });
   app.get('/api/notes', async (req, res) => {
-    const after = req.query.after;
-    if (after !== undefined && (typeof after !== 'string' || !uuid.test(after))) {
-      res.status(400).json({ error: 'after must be a UUID cursor.' });
+    let after: [string, string] | undefined;
+    try {
+      if (req.query.after !== undefined) after = parseCursor(req.query.after);
+    } catch (error) {
+      res.status(400).json({ error: error instanceof Error ? error.message : 'Invalid notes cursor.' });
       return;
     }
     const caller: Caller = res.locals.caller;
-    const result = await pool.query(
-      `SELECT ${columns} FROM field_notes.note
-       WHERE owner_id = $1 AND ($2::uuid IS NULL OR id > $2::uuid) ORDER BY id LIMIT 26`,
-      [caller.owner, after ?? null],
+    // Keep PostgreSQL microseconds intact: JavaScript Date would truncate the cursor.
+    const result = await pool.query<FieldNoteRecord & { cursor_time: string }>(
+      `SELECT ${columns},
+         to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time
+       FROM field_notes.note
+       WHERE owner_id = $1
+         AND ($2::timestamptz IS NULL OR (created_at, id) < ($2::timestamptz, $3::uuid))
+       ORDER BY created_at DESC, id DESC LIMIT 26`,
+      [caller.owner, after?.[0] ?? null, after?.[1] ?? null],
     );
     const items = result.rows.slice(0, 25);
+    const last = items.at(-1);
     res.json({
-      items,
-      nextCursor: result.rows.length > 25 ? items[24].id : null,
+      items: items.map(({ cursor_time: _time, ...note }) => note),
+      nextCursor: result.rows.length > 25 && last
+        ? Buffer.from(JSON.stringify([last.cursor_time, last.id])).toString('base64url') : null,
     });
   });
   app.post('/api/notes', async (req, res) => {

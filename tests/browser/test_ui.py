@@ -10,6 +10,7 @@ import unittest
 import urllib.error
 import urllib.request
 import uuid
+from urllib.parse import unquote
 from playwright.sync_api import sync_playwright, expect
 
 
@@ -58,6 +59,7 @@ class BrowserTests(unittest.TestCase):
         self.fail_list = False
         self.unauthorized = False
         self.saves = 0
+        self.cursors = {}
         self.reference = "11111111-1111-4111-8111-111111111111"
         # Network fixtures exist only in the browser test, never in the app.
         self.page.route("**/*@azure_msal-browser*", lambda route: route.fulfill(
@@ -82,10 +84,7 @@ class BrowserTests(unittest.TestCase):
         elif path == "me":
             body = {"displayName": "Browser fixture"}
         elif request.method == "POST":
-            self.saves += 1
-            note = dict(request.post_data_json, id=str(uuid.uuid4()),
-                        resolved=False, userId="fixture-owner")
-            self.notes.insert(0, note)
+            note = self.commit_note(request.post_data_json)
             status, body = 201, note
         elif request.method == "PATCH":
             note = next(note for note in self.notes if note["id"] == path.split("/")[-1])
@@ -98,11 +97,23 @@ class BrowserTests(unittest.TestCase):
         elif self.fail_list:
             status, body = 503, {"error": "Database temporarily unavailable."}
         else:
-            offset = 25 if "?after=" in path else 0
-            body = {"items": self.notes[offset:offset + 25],
-                    "nextCursor": self.notes[24]["id"] if not offset and len(self.notes) > 25 else None}
+            items = self.notes
+            if "?after=" in path:
+                remaining = self.cursors[unquote(path.split("?after=", 1)[1])]
+                items = [note for note in items if note["id"] in remaining]
+            cursor = None
+            if len(items) > 25:
+                cursor = str(uuid.uuid4())
+                self.cursors[cursor] = {note["id"] for note in items[25:]}
+            body = {"items": items[:25], "nextCursor": cursor}
         route.fulfill(status=status, content_type="application/json",
                       headers={"X-Request-ID": self.reference}, body=json.dumps(body))
+
+    def commit_note(self, value):
+        self.saves += 1
+        note = dict(value, id=str(uuid.uuid4()), resolved=False, userId="fixture-owner")
+        self.notes.insert(0, note)
+        return note
 
     def open(self):
         self.page.goto(os.environ.get("BROWSER_BASE_URL", "http://127.0.0.1:5173"))
@@ -173,6 +184,76 @@ class BrowserTests(unittest.TestCase):
         self.page.get_by_role("button", name="Refresh", exact=True).click()
         expect(self.page.get_by_role("status")).to_contain_text(self.reference)
         expect(self.page.get_by_text("Not signed in", exact=True)).to_be_visible()
+
+    def test_later_pages_survive_mutations_and_new_notes_stay_visible(self):
+        self.notes = [{"id": str(uuid.uuid4()), "title": f"Note {i}", "body": "Details",
+                       "resolved": False, "userId": "fixture-owner"} for i in range(60)]
+        self.open()
+        self.sign_in()
+        self.page.get_by_role("button", name="Load next 25").click()
+        expect(self.page.locator("#notes h3")).to_have_count(50)
+        later = self.page.locator("#notes > li").filter(
+            has=self.page.get_by_role("heading", name="Note 30", exact=True))
+        later.get_by_role("button", name="Resolve", exact=True).click()
+        expect(later.get_by_role("button", name="Reopen")).to_be_visible()
+        expect(self.page.locator("#notes h3")).to_have_count(50)
+        later.get_by_role("button", name="Reopen").click()
+        expect(later.get_by_role("button", name="Resolve", exact=True)).to_be_visible()
+        boundary = self.page.locator("#notes > li").filter(
+            has=self.page.get_by_role("heading", name="Note 49", exact=True))
+        self.page.once("dialog", lambda dialog: dialog.accept())
+        boundary.get_by_role("button", name="Delete", exact=True).click()
+        expect(self.page.locator("#notes h3")).to_have_count(49)
+        self.page.get_by_label("Observation title").fill("Newest observation")
+        self.page.get_by_label("Details", exact=True).fill("Keep my loaded pages")
+        self.page.get_by_role("button", name="Save note").click()
+        expect(self.page.locator("#notes h3").first).to_have_text("Newest observation")
+        expect(self.page.locator("#notes h3")).to_have_count(50)
+        self.page.get_by_role("button", name="Load next 25").click()
+        expect(self.page.locator("#notes h3")).to_have_count(60)
+        expect(self.page.get_by_role("button", name="Load next 25")).to_be_hidden()
+        expect(self.page.get_by_role("heading", name="Note 59", exact=True)).to_be_visible()
+        self.assertEqual(self.saves, 1)
+
+    def test_committed_save_timeout_recovers_by_refresh_without_resubmitting(self):
+        self.page.add_init_script("""
+          const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
+          AbortSignal.timeout = milliseconds => {
+            if (!window.testTimeoutNext) return originalTimeout(milliseconds);
+            window.testTimeoutNext = false;
+            const controller = new AbortController();
+            window.expireWrite = () => controller.abort(new DOMException('Timed out', 'TimeoutError'));
+            return controller.signal;
+          };
+        """)
+        self.open()
+        self.sign_in()
+        pending = []
+
+        def drop_response(route):
+            if route.request.method == "POST":
+                self.commit_note(route.request.post_data_json)
+                pending.append(route)
+            else:
+                self.api(route)
+
+        self.page.route("**/api/notes", drop_response)
+        self.page.get_by_label("Observation title").fill("Saved before timeout")
+        self.page.get_by_label("Details", exact=True).fill("The response never arrived")
+        self.page.evaluate("window.testTimeoutNext = true")
+        self.page.get_by_role("button", name="Save note").click()
+        expect(self.page.get_by_role("button", name="Save note")).to_be_disabled()
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(self.saves, 1)
+        self.page.evaluate("window.expireWrite()")
+        expect(self.page.get_by_role("status")).to_contain_text(
+            "may have completed; refresh before submitting again")
+        expect(self.page.get_by_label("Observation title")).to_have_value("Saved before timeout")
+        self.page.get_by_role("button", name="Refresh", exact=True).click()
+        expect(self.page.get_by_role("heading", name="Saved before timeout")).to_be_visible()
+        expect(self.page.locator("#notes h3")).to_have_count(1)
+        self.assertEqual(self.saves, 1)
+        pending[0].abort()
 
     def test_pending_save_disables_controls_and_cannot_submit_twice(self):
         self.open()
