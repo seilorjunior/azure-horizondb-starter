@@ -67,6 +67,51 @@ assumptions and the approved cleanup deadline.
 There is no assumed free tier or verified monthly quote. Scaling the API to zero
 does not stop database/registry billing. The 1 GiB/day log cap is **not** a budget.
 
+## Which environment file is used?
+
+There are two configuration layers; they intentionally use different variable
+names.
+
+| File | Purpose | When to use it |
+| --- | --- | --- |
+| `.azure/<environment>/.env` | The selected azd environment's deployment inputs and generated outputs | Provisioning and deploying with azd |
+| [`.env.example`](../.env.example) | A reference for the environment variables read directly by the Node API | Configuring the API manually outside the azd deployment |
+
+For example, an environment named `fieldnotes-dev` uses
+`.azure/fieldnotes-dev/.env`. Values such as `AZURE_RESOURCE_GROUP`,
+`LAB_CLUSTER_ID`, `APP_URL` and `SERVICE_APP_IMAGE_NAME` describe the deployment;
+the API does not read those names directly.
+
+The [app parameters](../infra/app.parameters.json) pass selected azd values to
+[Bicep](../infra/app.bicep), which configures the deployed container:
+
+| azd environment value | API environment variable |
+| --- | --- |
+| `LAB_TENANT_ID` | `ENTRA_TENANT_ID` |
+| `LAB_CLIENT_ID` | `ENTRA_CLIENT_ID` |
+| `LAB_DB_HOST` | `PGHOST` |
+
+Bicep also sets `PGPORT=5432`, `PGDATABASE=postgres` and
+`PGUSER=fieldnotes_app`. It supplies `PGPASSWORD` through a Container Apps
+secret reference. Database passwords are not Entra client secrets; the browser
+sign-in flow does not need a client secret.
+
+**For azd deployment, do not rename these keys or copy your deployment values
+into `.env.example`.** Use `azd env set` for the documented deployment inputs;
+provisioning and hooks record generated outputs automatically. The application
+does not automatically load either file: azd reads its own environment, while
+the deployed API receives process environment variables from Container Apps.
+The example is not an executable PowerShell script.
+
+For local development, follow the [local setup](local-development.md#first-five-minutes).
+You can [reuse the provisioned Entra IDs](local-development.md#entra-application-for-interactive-use)
+with the disposable local database; connecting directly to the Azure database
+still requires private-network connectivity.
+
+Keep `.azure/` private and ignored by Git: local deployment state can contain
+credentials and deployment metadata. Keep only placeholders in `.env.example`;
+never publish the real environment file.
+
 ## 1. Select the intended account and environment
 
 ```text
