@@ -65,6 +65,9 @@ also run browser tests, and Linux Node 24 runs native azd build/package and
 production-image smoke. Both workflows run on pull requests and pushes to `main`,
 not feature-branch pushes, so an open PR does not run each check twice. The
 security workflow also retains its weekly scheduled scan.
+Workflow concurrency cancels superseded runs only for the same pull request
+and workflow. Different PRs, pushes to `main` and weekly scans stay independent;
+non-PR runs use unique concurrency groups and are not cancelled by new PR commits.
 Native Docker/azd checks deliberately do not run on
 Windows hosted runners without a Linux Docker engine. A workflow file is not
 evidence that CI has run on a remote repository.
@@ -105,6 +108,21 @@ discards all notes from the disposable session.** Do not use the launcher agains
 a database you intend to retain. `npm run local -- --smoke` performs startup/
 readiness/cleanup then exits; it does not prove real Entra login.
 
+## Unsaved notes
+
+Any text in the title or details field is an unsaved draft, including a partial
+or whitespace-only entry. Signing out asks before discarding it; cancelling
+keeps the session and draft. A successful sign-out clears both fields. Failed
+saves and session expiry keep the draft in the current page so it can be saved
+after recovery or sign-in.
+
+While a draft exists, the page requests the browser's standard leave/reload
+warning. Browsers control its wording and may suppress it without prior user
+interaction or during mobile/process shutdown. Saving successfully or clearing
+both fields removes the warning. Drafts are not written to local/session storage
+or sent to the API until Save; closing/reloading after accepting the warning
+discards them. This is a loss-prevention warning, not durable draft storage.
+
 ## Browser and production-image checks
 
 Install the declared optional Python tooling once:
@@ -121,7 +139,12 @@ free. It tests CRUD, paging, pending controls/no duplicate submit, cancelled
 sign-in, expiry/401 recovery, configuration failure and correlated errors.
 Additional scenarios keep later pages visible across resolve/reopen/delete and
 creation, and recover a committed save's simulated timeout by refreshing without
-resubmitting. MSAL/API network fixtures exist **only in tests**, not the production app.
+resubmitting. Keyboard scenarios keep focus on resolve/reopen, move delete focus
+to the next note (or previous note, then the title field when empty), and retain
+the original control after a failed action.
+Draft scenarios cover cancelled/confirmed sign-out, navigation warnings, and
+preservation after a failed save or expired session.
+MSAL/API network fixtures exist **only in tests**, not the production app.
 These are UI-flow tests, not evidence of real Entra authentication.
 
 To target an already running approved test server, set `BROWSER_BASE_URL`; that
