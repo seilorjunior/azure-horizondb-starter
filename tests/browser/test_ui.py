@@ -239,8 +239,17 @@ class BrowserTests(unittest.TestCase):
         self.open()
         self.sign_in()
         self.page.get_by_label("Status", exact=True).select_option("open")
+        pending = []
+        self.page.route("**/api/notes?*status=open", lambda route: pending.append(route))
         self.page.get_by_role("button", name="Apply filters").click()
-        self.page.get_by_role("button", name="Resolve", exact=True).first.focus()
+        toggle = self.page.get_by_role("button", name="Resolve", exact=True).first
+        expect(toggle).to_be_disabled()
+        self.assertEqual(len(pending), 1)
+        self.api(pending[0])
+        # focus() does not wait for enabled controls or the filtered list replacement.
+        expect(toggle).to_be_enabled()
+        toggle.focus()
+        expect(toggle).to_be_focused()
         self.page.keyboard.press("Enter")
         expect(self.page.locator("#notes h3")).to_have_count(1)
         expect(self.page.get_by_role("button", name="Resolve", exact=True)).to_be_focused()
