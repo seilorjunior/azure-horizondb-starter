@@ -62,7 +62,10 @@ an uncertain outcome, never retries the write, and a read finds exactly one note
 CI runs checks/build/Bicep on Windows and Ubuntu 24.04, plus PostgreSQL integration and
 the production Docker build on Linux. Node 22/24 are both checked; Node 24 jobs
 also run browser tests, and Linux Node 24 runs native azd build/package and
-production-image smoke. Native Docker/azd checks deliberately do not run on
+production-image smoke. Both workflows run on pull requests and pushes to `main`,
+not feature-branch pushes, so an open PR does not run each check twice. The
+security workflow also retains its weekly scheduled scan.
+Native Docker/azd checks deliberately do not run on
 Windows hosted runners without a Linux Docker engine. A workflow file is not
 evidence that CI has run on a remote repository.
 The Linux runner is pinned because the pinned Playwright version does not support
