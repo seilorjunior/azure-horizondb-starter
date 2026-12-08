@@ -4,9 +4,10 @@ export interface FieldNoteRecord {
   body: string;
   resolved: boolean;
   userId: string;
+  version: number;
 }
 
-export function newNote(title: string, body: string, userId: string): Omit<FieldNoteRecord, 'id'> {
+export function newNote(title: string, body: string, userId: string): Omit<FieldNoteRecord, 'id' | 'version'> {
   const cleanTitle = title.trim();
   const cleanBody = body.trim();
   if (!cleanTitle || cleanTitle.length > 120) {
@@ -41,5 +42,7 @@ export function isNote(value: unknown): value is FieldNoteRecord {
     && 'title' in value && typeof value.title === 'string'
     && 'body' in value && typeof value.body === 'string'
     && 'userId' in value && typeof value.userId === 'string'
-    && 'resolved' in value && typeof value.resolved === 'boolean';
+    && 'resolved' in value && typeof value.resolved === 'boolean'
+    && 'version' in value && typeof value.version === 'number'
+    && Number.isSafeInteger(value.version) && value.version > 0;
 }

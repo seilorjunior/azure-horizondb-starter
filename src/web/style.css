@@ -15,12 +15,16 @@ button { font: inherit; cursor: pointer; border: 1px solid var(--green); color: 
 button:hover:enabled { background: #e4ecdf; }
 button:disabled { opacity: 0.45; cursor: not-allowed; }
 [hidden] { display: none !important; }
-button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 3px solid #be8728; outline-offset: 3px; }
+button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 3px solid #be8728; outline-offset: 3px; }
 #status { font-size: 13px; line-height: 1.6; padding: 14px 0; min-height: 65px; overflow-wrap: anywhere; }
 .error { color: #a32f26; }
 fieldset { margin: 0; padding: 0; border: 0; display: grid; gap: 10px; }
 label { font-size: 12px; font-weight: bold; margin-top: 6px; }
-input, textarea { font: inherit; font-size: 14px; padding: 12px; width: 100%; color: inherit; background: #f8f6ee; border: 1px solid var(--line); border-radius: 0; }
+input, textarea, select { font: inherit; font-size: 14px; padding: 12px; width: 100%; min-width: 0; color: inherit; background: #f8f6ee; border: 1px solid var(--line); border-radius: 0; }
+.notebook-tools { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin-bottom: 18px; }
+.notebook-tools > div { flex: 1 1 150px; min-width: 0; }
+.notebook-tools label { display: block; margin-bottom: 6px; }
+.workspace { min-width: 0; }
 textarea { resize: vertical; }
 button[type="submit"] { background: var(--green); color: white; margin-top: 8px; display: flex; justify-content: space-between; }
 button[type="submit"]:hover:enabled { background: #21634f; }
@@ -31,9 +35,9 @@ ul { padding: 0; margin: 0; list-style: none; }
 .note { padding: 18px 0; border-top: 1px solid var(--line); }
 h3 { font: normal 22px Georgia, serif; margin: 0; overflow-wrap: anywhere; }
 .note p { font-size: 14px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
-.note div { display: flex; gap: 10px; }
+.note div { display: flex; flex-wrap: wrap; gap: 10px; }
 .note button { font-size: 12px; }
 .resolved h3 { text-decoration: line-through; color: #6b7065; }
 #more { margin-top: 20px; }
-footer { border-bottom: 0; border-top: 1px solid var(--line); padding-top: 18px; color: #697064; }
+footer { border-bottom: 0; border-top: 1px solid var(--line); padding-top: 18px; color: #555e50; }
 @media (max-width: 780px) { main { grid-template-columns: 1fr; gap: 24px; padding: 24px; } .intro { padding: 0; } h1 { font-size: 85px; margin: 24px 0; } .boundary { margin-top: 20px; } .workspace { padding: 20px; } header, footer { flex-wrap: wrap; } }

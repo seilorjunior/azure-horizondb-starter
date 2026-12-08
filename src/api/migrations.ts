@@ -154,6 +154,10 @@ export async function migrate(
         GRANT USAGE ON SCHEMA field_notes TO fieldnotes_app;
         GRANT SELECT, INSERT, UPDATE, DELETE ON field_notes.note TO fieldnotes_app;
         GRANT SELECT ON field_notes.schema_migrations TO fieldnotes_app`);
+      const requests = await client.query("SELECT to_regclass('field_notes.note_request') AS name");
+      if (requests.rows[0].name) {
+        await client.query('GRANT SELECT, INSERT, UPDATE, DELETE ON field_notes.note_request TO fieldnotes_app');
+      }
     }
     stage = 'commit';
     await client.query('COMMIT');

@@ -69,3 +69,18 @@ jobs:
       - name: Browser flows (test-only identity/API fixtures)
         if: matrix.node == 24
         run: npm run test:browser
+      - name: Install additional browser engines
+        if: runner.os == 'Linux' && matrix.node == 24
+        run: python -m playwright install --with-deps firefox webkit
+      - name: Firefox smoke and accessibility
+        if: runner.os == 'Linux' && matrix.node == 24
+        env:
+          BROWSER_ENGINE: firefox
+          BROWSER_SMOKE_ONLY: 'true'
+        run: npm run test:browser
+      - name: WebKit smoke and accessibility
+        if: runner.os == 'Linux' && matrix.node == 24
+        env:
+          BROWSER_ENGINE: webkit
+          BROWSER_SMOKE_ONLY: 'true'
+        run: npm run test:browser

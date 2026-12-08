@@ -54,6 +54,13 @@ and approved canary validation separately before a cloud rollback.
 
 ## Disposable dump/restore drill
 
+Back up and restore the whole `field_notes` schema, including note versions and
+the retry-key ledger. Restoring notes without active retry records can permit
+duplicates when a client deliberately retries a pre-restore save. Ledger expiry
+uses absolute database timestamps; restoring a backup does not extend its
+24-hour retry window. Drain incompatible older API writers during a versioned
+client/API rollout; do not split write traffic between versions.
+
 ```text
 npm run test:integration
 ```

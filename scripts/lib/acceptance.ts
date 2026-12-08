@@ -15,12 +15,14 @@ export async function acceptance(env = process.env, execute: typeof fetch = fetc
   const a = env.LAB_ACCEPTANCE_TOKEN_A;
   const b = env.LAB_ACCEPTANCE_TOKEN_B;
   if (!a || !b || a === b || /\s/.test(a + b)) throw new Error('Supply two distinct delegated tokens in process environment only.');
+  let noteVersion = 1;
   const request = async (path: string, method: string, status: number, token?: string, value?: unknown) => {
     let response: Response;
     try {
       response = await execute(new URL(path, origin), {
         method, redirect: 'error', signal: AbortSignal.timeout(30_000),
-        headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), 'Content-Type': 'application/json' },
+        headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), 'Content-Type': 'application/json',
+          ...(['PATCH', 'DELETE'].includes(method) ? { 'If-Match': `"${noteVersion}"` } : {}) },
         ...(value === undefined ? {} : { body: JSON.stringify(value) }),
       });
     } catch {
@@ -48,6 +50,7 @@ export async function acceptance(env = process.env, execute: typeof fetch = fetc
     if (note && typeof note === 'object' && 'id' in note && typeof note.id === 'string'
       && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(note.id)) noteId = note.id;
     assert.ok(isNote(note), 'Created note shape is invalid; inspect the disposable account if no cleanup ID was returned.');
+    noteVersion = note.version;
     assert.equal(note.userId, ownerA);
     let found = false;
     let cursor: string | undefined;
@@ -70,6 +73,7 @@ export async function acceptance(env = process.env, execute: typeof fetch = fetc
     for (const resolved of [true, false]) {
       const changed: unknown = await (await request(`/api/notes/${noteId}`, 'PATCH', 200, a, { resolved })).json();
       assert.ok(isNote(changed) && changed.id === noteId && changed.resolved === resolved);
+      noteVersion = changed.version;
     }
   } catch (error) {
     failure = error;

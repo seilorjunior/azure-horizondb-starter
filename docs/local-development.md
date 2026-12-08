@@ -110,8 +110,9 @@ readiness/cleanup then exits; it does not prove real Entra login.
 
 ## Unsaved notes
 
-Any text in the title or details field is an unsaved draft, including a partial
-or whitespace-only entry. Signing out asks before discarding it; cancelling
+For a new note, any text in the title or details field is an unsaved draft,
+including a partial or whitespace-only entry. For an existing note, changes
+relative to the version loaded into the editor are a draft. Signing out asks before discarding it; cancelling
 keeps the session and draft. A successful sign-out clears both fields. Failed
 saves and session expiry keep the draft in the current page so it can be saved
 after recovery or sign-in.
@@ -122,6 +123,28 @@ interaction or during mobile/process shutdown. Saving successfully or clearing
 both fields removes the warning. Drafts are not written to local/session storage
 or sent to the API until Save; closing/reloading after accepting the warning
 discards them. This is a loss-prevention warning, not durable draft storage.
+Switching notes, cancelling editing or loading the latest version after a
+conflict asks before replacing changed text. A stale edit stays in the editor
+until explicitly replaced; it is not automatically merged or resubmitted.
+
+## Notebook controls and recovery
+
+Apply search/status filters to restart pagination; load-next retains those
+filters. Saving/editing/toggling updates the loaded pages locally, removing
+notes that no longer match. Export ignores the current filters and warns before
+downloading all saved pages as JSON or escaped Markdown. No partial download
+is produced after a failed page, repeated cursor or 10,000-note limit.
+
+Connection and service errors expose an explicit **Refresh notebook** action.
+Startup configuration errors expose **Retry configuration** without needing a
+page reload or replaying a write.
+Session expiry exposes sign-in while preserving the in-memory draft.
+Conflicting edits expose **Load latest note**, with confirmation before
+replacing unsaved text. A 429 disables API actions for `Retry-After` seconds
+(or its HTTP date); drafting remains available. Invalid/missing retry headers
+use a conservative 60-second wait. Expiry of that wait only re-enables actions:
+it does not automatically send a request. Failed creates retain their request
+key for a deliberate unchanged-content retry; see [API semantics](operations.md#search-edits-and-deliberate-retries).
 
 ## Browser and production-image checks
 
@@ -142,10 +165,37 @@ creation, and recover a committed save's simulated timeout by refreshing without
 resubmitting. Keyboard scenarios keep focus on resolve/reopen, move delete focus
 to the next note (or previous note, then the title field when empty), and retain
 the original control after a failed action.
+When a status toggle removes a note from the active filter, focus moves to an
+adjacent toggle, or the title field if no matching notes remain.
 Draft scenarios cover cancelled/confirmed sign-out, navigation warnings, and
 preservation after a failed save or expired session.
+Additional scenarios cover filtered multi-page lists, conflict recovery,
+full-notebook JSON/Markdown downloads, deliberate idempotent retries, throttle
+waits, and a 375-pixel mobile layout. Automated axe-core WCAG A/AA checks run
+signed out, signed in and editing; they supplement, not replace, keyboard and
+screen-reader review.
 MSAL/API network fixtures exist **only in tests**, not the production app.
 These are UI-flow tests, not evidence of real Entra authentication.
+
+Selected CRUD, edit/filter/export, accessibility and mobile-layout checks also
+run in Firefox and WebKit on Linux CI. To run them locally:
+
+```powershell
+python -m playwright install firefox webkit
+$env:BROWSER_SMOKE_ONLY = 'true'
+$env:BROWSER_ENGINE = 'firefox'
+npm run test:browser
+$env:BROWSER_ENGINE = 'webkit'
+npm run test:browser
+Remove-Item Env:BROWSER_SMOKE_ONLY, Env:BROWSER_ENGINE
+```
+
+On Bash, use `BROWSER_ENGINE=firefox BROWSER_SMOKE_ONLY=true npm run test:browser`
+and repeat for `webkit`; Linux may require `playwright install --with-deps`.
+On POSIX, the port probe permits reuse after the previous owned server leaves
+connections in `TIME_WAIT`; an active listener on port 5173 still blocks the run.
+Narrow viewport checks do not certify every mobile device, touch interaction,
+assistive technology or real Safari version.
 
 To target an already running approved test server, set `BROWSER_BASE_URL`; that
 server is not stopped by the runner. Do not point fixture tests at production.
