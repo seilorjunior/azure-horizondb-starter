@@ -192,6 +192,8 @@ Remove-Item Env:BROWSER_SMOKE_ONLY, Env:BROWSER_ENGINE
 
 On Bash, use `BROWSER_ENGINE=firefox BROWSER_SMOKE_ONLY=true npm run test:browser`
 and repeat for `webkit`; Linux may require `playwright install --with-deps`.
+On POSIX, the port probe permits reuse after the previous owned server leaves
+connections in `TIME_WAIT`; an active listener on port 5173 still blocks the run.
 Narrow viewport checks do not certify every mobile device, touch interaction,
 assistive technology or real Safari version.
 

@@ -693,6 +693,9 @@ if __name__ == "__main__":
     try:
         if not os.environ.get("BROWSER_BASE_URL"):
             with socket.socket() as port:
+                # Sequential browser engines can leave the owned server's port in TIME_WAIT.
+                if os.name != "nt":
+                    port.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 port.bind(("127.0.0.1", 5173))
             root = Path(__file__).resolve().parents[2]
             node = shutil.which("node")
