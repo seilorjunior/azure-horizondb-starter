@@ -90,8 +90,11 @@ function render() {
     toggle.type = 'button';
     toggle.textContent = note.resolved ? 'Reopen' : 'Resolve';
     toggle.addEventListener('click', () => void action(async () => {
-      await api(`/api/notes/${note.id}`, 'PATCH', { resolved: !note.resolved });
-      await load();
+      const changed = await api(`/api/notes/${note.id}`, 'PATCH', { resolved: !note.resolved });
+      if (!isNote(changed) || changed.id !== note.id) throw new Error('The API returned an invalid updated note.');
+      notes = notes.map(item => item.id === changed.id ? changed : item);
+      render();
+      message(changed.resolved ? 'Note resolved.' : 'Note reopened.');
     }));
     const remove = document.createElement('button');
     remove.type = 'button';
@@ -100,7 +103,9 @@ function render() {
       if (!window.confirm(`Permanently delete "${note.title}"?`)) return;
       void action(async () => {
         await api(`/api/notes/${note.id}`, 'DELETE');
-        await load();
+        notes = notes.filter(item => item.id !== note.id);
+        render();
+        message('Note deleted.');
       });
     });
     controls.append(toggle, remove);
@@ -119,7 +124,8 @@ async function load(append = false) {
     throw new Error('The API returned an invalid notes page.');
   }
   const items: FieldNoteRecord[] = page.items;
-  notes = append ? [...notes, ...items] : items;
+  const loadedIds = new Set(notes.map(note => note.id));
+  notes = append ? [...notes, ...items.filter(note => !loadedIds.has(note.id))] : items;
   cursor = page.nextCursor ?? undefined;
   more.hidden = !cursor;
   render();
@@ -206,8 +212,11 @@ form.addEventListener('submit', event => {
   event.preventDefault();
   void action(async () => {
     if (!client || !authenticated) throw new Error('Sign in before saving a note.');
-    await api('/api/notes', 'POST', noteInput({ title: title.value, body: body.value }));
+    const created = await api('/api/notes', 'POST', noteInput({ title: title.value, body: body.value }));
+    if (!isNote(created)) throw new Error('The API returned an invalid created note. Refresh before submitting again.');
+    notes = [created, ...notes];
     form.reset();
-    await load();
+    render();
+    message('Note saved.');
   });
 });

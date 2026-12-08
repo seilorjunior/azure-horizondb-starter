@@ -10,6 +10,10 @@ private PostgreSQL storage, migrations and request diagnostics end to end.**
 reopen and delete their own observations. Microsoft Entra authenticates users;
 the API enforces ownership; Azure HorizonDB stays private.
 
+Notes are listed newest-first. Saving, resolving, reopening or deleting a note
+keeps already loaded pages visible. If a write times out or loses its connection,
+refresh before submitting again: it may already have completed.
+
 ![Field Notes notebook showing one synthetic browser-test observation](docs/images/field-notes.png)
 
 *Synthetic browser fixture, not a live Azure session.*

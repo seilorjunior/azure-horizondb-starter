@@ -52,13 +52,20 @@ docker build --tag fieldnotes-lab:local .
 runs unit, observability, preflight and both-shell hook tests. All Azure CLI
 responses in these tests are mocked. Integration tests create their own uniquely
 named PostgreSQL 17 container with random passwords, loopback networking and
-tmpfs storage, then remove only that container. They verify real JWT-authenticated
-CRUD, owner isolation, pagination, migration checksums, rollback and role grants.
+tmpfs storage, then remove only that container. Named scenarios share that
+disposable fixture and cover real JWT-authenticated CRUD, owner isolation,
+newest-first pagination (including timestamp ties and microseconds), migration
+upgrades/checksums, rollback, role grants, persistence and dump/restore.
+One scenario deliberately drops a committed save's response: the client reports
+an uncertain outcome, never retries the write, and a read finds exactly one note.
 
 CI runs checks/build/Bicep on Windows and Ubuntu 24.04, plus PostgreSQL integration and
 the production Docker build on Linux. Node 22/24 are both checked; Node 24 jobs
 also run browser tests, and Linux Node 24 runs native azd build/package and
-production-image smoke. Native Docker/azd checks deliberately do not run on
+production-image smoke. Both workflows run on pull requests and pushes to `main`,
+not feature-branch pushes, so an open PR does not run each check twice. The
+security workflow also retains its weekly scheduled scan.
+Native Docker/azd checks deliberately do not run on
 Windows hosted runners without a Linux Docker engine. A workflow file is not
 evidence that CI has run on a remote repository.
 The Linux runner is pinned because the pinned Playwright version does not support
@@ -112,7 +119,9 @@ Linux may need `python -m playwright install --with-deps chromium`. The browser
 runner starts/stops its own loopback Vite server and requires port 5173 to be
 free. It tests CRUD, paging, pending controls/no duplicate submit, cancelled
 sign-in, expiry/401 recovery, configuration failure and correlated errors.
-MSAL/API network fixtures exist **only in tests**, not the production app.
+Additional scenarios keep later pages visible across resolve/reopen/delete and
+creation, and recover a committed save's simulated timeout by refreshing without
+resubmitting. MSAL/API network fixtures exist **only in tests**, not the production app.
 These are UI-flow tests, not evidence of real Entra authentication.
 
 To target an already running approved test server, set `BROWSER_BASE_URL`; that

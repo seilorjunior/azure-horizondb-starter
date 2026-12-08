@@ -8,6 +8,7 @@ export class ApiError extends Error {
 export async function request(path: string, options?: RequestInit, timeoutMs = 15_000): Promise<unknown> {
   const timeout = AbortSignal.timeout(timeoutMs);
   const signal = options?.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+  const write = options?.method && !['GET', 'HEAD'].includes(options.method.toUpperCase());
   try {
     const response = await fetch(path, { ...options, signal });
     const header = response.headers.get('x-request-id');
@@ -20,7 +21,7 @@ export async function request(path: string, options?: RequestInit, timeoutMs = 1
     try {
       result = await response.json();
     } catch (error) {
-      if (signal.aborted) throw error;
+      if (signal.aborted || error instanceof TypeError) throw error;
       throw new ApiError('The API returned invalid JSON.', response.status, requestId);
     }
     if (!response.ok) {
@@ -31,10 +32,12 @@ export async function request(path: string, options?: RequestInit, timeoutMs = 1
     return result;
   } catch (error) {
     if (timeout.aborted) {
-      const write = options?.method && !['GET', 'HEAD'].includes(options.method);
       throw new ApiError(write
         ? 'Request timed out. The change may have completed; refresh before submitting again.'
         : 'Request timed out. Check your connection and try again.', 0);
+    }
+    if (write && error instanceof TypeError) {
+      throw new ApiError('Connection lost. The change may have completed; refresh before submitting again.', 0);
     }
     throw error;
   }

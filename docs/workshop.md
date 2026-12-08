@@ -101,6 +101,8 @@ in screenshots, history, tickets or documents.
 | Create includes browser-supplied `userId` | 400 |
 | Patch includes `userId` or string `"false"` | 400 |
 | A creates over 25 notes and loads next page | No duplicate notes between pages |
+| A saves a new note after loading multiple pages | New note appears first; loaded notes remain visible |
+| A resolves/reopens/deletes a note on a later page | Loaded pages and next-page cursor are preserved |
 
 The API derives owner `tid:oid` from signed claims and filters SQL by that owner.
 This is **application authorization**, not PostgreSQL row-level security.
@@ -121,6 +123,7 @@ as needed; libpq modes differ from the Node API's TLS handling.
 | SQL file | Purpose |
 | --- | --- |
 | [001_notes.sql](../sql/migrations/001_notes.sql) | Versioned app schema; applied only by migration runner |
+| [002_note_created_at.sql](../sql/migrations/002_note_created_at.sql) | Creation timestamps and newest-first pagination index; migration runner only |
 | [01-inspect.sql](../sql/01-inspect.sql) | Identity, version, database and extensions |
 | [02-create-and-seed.sql](../sql/02-create-and-seed.sql) | Independent synthetic table and three idempotent records |
 | [03-transactions.sql](../sql/03-transactions.sql) | Rollback/commit validation |
