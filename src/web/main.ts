@@ -34,6 +34,26 @@ function message(text: string, error = false) {
   status.classList.toggle('error', error);
 }
 
+function hasDraft() {
+  return title.value.length > 0 || body.value.length > 0;
+}
+
+function warnBeforeUnload(event: BeforeUnloadEvent) {
+  if (!hasDraft()) return;
+  event.preventDefault();
+  event.returnValue = '';
+}
+
+function updateDraftGuard() {
+  if (hasDraft()) window.addEventListener('beforeunload', warnBeforeUnload);
+  else window.removeEventListener('beforeunload', warnBeforeUnload);
+}
+
+function noteControl(id: string | undefined, action: 'toggle' | 'delete') {
+  return Array.from(list.querySelectorAll<HTMLButtonElement>('button'))
+    .find(button => button.dataset.noteId === id && button.dataset.action === action);
+}
+
 function updateControls() {
   editor.disabled = busy || !authenticated;
   refresh.disabled = busy || !authenticated;
@@ -43,8 +63,9 @@ function updateControls() {
   list.querySelectorAll('button').forEach(button => { button.disabled = busy; });
 }
 
-async function action(work: () => Promise<void>) {
+async function action(work: () => Promise<void>, focusAfter?: () => HTMLElement | undefined) {
   if (busy) return;
+  const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
   busy = true;
   updateControls();
   try {
@@ -55,6 +76,13 @@ async function action(work: () => Promise<void>) {
   } finally {
     busy = false;
     updateControls();
+    // Disabling or replacing the active control can send focus back to the body.
+    if (document.activeElement === document.body || document.activeElement === previousFocus) {
+      const target = authenticated
+        ? focusAfter?.() ?? (previousFocus?.isConnected ? previousFocus : undefined)
+        : signIn;
+      target?.focus();
+    }
   }
 }
 
@@ -88,6 +116,8 @@ function render() {
     const controls = document.createElement('div');
     const toggle = document.createElement('button');
     toggle.type = 'button';
+    toggle.dataset.noteId = note.id;
+    toggle.dataset.action = 'toggle';
     toggle.textContent = note.resolved ? 'Reopen' : 'Resolve';
     toggle.addEventListener('click', () => void action(async () => {
       const changed = await api(`/api/notes/${note.id}`, 'PATCH', { resolved: !note.resolved });
@@ -95,18 +125,23 @@ function render() {
       notes = notes.map(item => item.id === changed.id ? changed : item);
       render();
       message(changed.resolved ? 'Note resolved.' : 'Note reopened.');
-    }));
+    }, () => noteControl(note.id, 'toggle')));
     const remove = document.createElement('button');
     remove.type = 'button';
+    remove.dataset.noteId = note.id;
+    remove.dataset.action = 'delete';
     remove.textContent = 'Delete';
     remove.addEventListener('click', () => {
       if (!window.confirm(`Permanently delete "${note.title}"?`)) return;
+      let focusId: string | undefined = note.id;
       void action(async () => {
         await api(`/api/notes/${note.id}`, 'DELETE');
+        const index = notes.findIndex(item => item.id === note.id);
+        focusId = notes[index + 1]?.id ?? notes[index - 1]?.id;
         notes = notes.filter(item => item.id !== note.id);
         render();
         message('Note deleted.');
-      });
+      }, () => noteControl(focusId, 'delete') ?? title);
     });
     controls.append(toggle, remove);
     row.append(heading, detail, controls);
@@ -201,11 +236,18 @@ signIn.addEventListener('click', () => {
   });
 });
 
-signOut.addEventListener('click', () => void action(async () => {
-  await client!.clearCache({ account });
-  clearSession();
-  message('Local session cleared. Notes remain in PostgreSQL. Your organization-wide Entra session may still be active.');
-}));
+signOut.addEventListener('click', () => {
+  if (!client || busy) return;
+  if (hasDraft() && !window.confirm('Discard your unsaved note and sign out?')) return;
+  void action(async () => {
+    await client!.clearCache({ account });
+    form.reset();
+    updateDraftGuard();
+    clearSession();
+    message('Local session cleared. Notes remain in PostgreSQL. Your organization-wide Entra session may still be active.');
+  });
+});
+form.addEventListener('input', updateDraftGuard);
 refresh.addEventListener('click', () => void action(() => load()));
 more.addEventListener('click', () => void action(() => load(true)));
 form.addEventListener('submit', event => {
@@ -216,6 +258,7 @@ form.addEventListener('submit', event => {
     if (!isNote(created)) throw new Error('The API returned an invalid created note. Refresh before submitting again.');
     notes = [created, ...notes];
     form.reset();
+    updateDraftGuard();
     render();
     message('Note saved.');
   });

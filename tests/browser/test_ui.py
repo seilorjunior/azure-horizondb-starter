@@ -11,7 +11,7 @@ import urllib.error
 import urllib.request
 import uuid
 from urllib.parse import unquote
-from playwright.sync_api import sync_playwright, expect
+from playwright.sync_api import sync_playwright, expect, Error as PlaywrightError
 
 
 AUTH_MODULE = """
@@ -214,6 +214,152 @@ class BrowserTests(unittest.TestCase):
         expect(self.page.get_by_role("button", name="Load next 25")).to_be_hidden()
         expect(self.page.get_by_role("heading", name="Note 59", exact=True)).to_be_visible()
         self.assertEqual(self.saves, 1)
+
+    def test_keyboard_focus_tracks_resolve_reopen_and_adjacent_delete_controls(self):
+        self.notes = [{"id": str(uuid.uuid4()), "title": f"Keyboard note {i}", "body": "Details",
+                       "resolved": False, "userId": "fixture-owner"} for i in range(3)]
+        self.open()
+        self.sign_in()
+        rows = self.page.locator("#notes > li")
+        toggle = rows.nth(1).get_by_role("button", name="Resolve", exact=True)
+        toggle.focus()
+        self.page.keyboard.press("Enter")
+        expect(rows.nth(1).get_by_role("button", name="Reopen")).to_be_focused()
+        self.page.keyboard.press("Enter")
+        expect(rows.nth(1).get_by_role("button", name="Resolve", exact=True)).to_be_focused()
+        self.page.keyboard.press("Tab")
+        expect(rows.nth(1).get_by_role("button", name="Delete", exact=True)).to_be_focused()
+        for remaining, expected_title in [(2, "Keyboard note 2"), (1, "Keyboard note 0")]:
+            self.page.once("dialog", lambda dialog: dialog.accept())
+            self.page.keyboard.press("Enter")
+            expect(self.page.locator("#notes h3")).to_have_count(remaining)
+            row = rows.filter(has=self.page.get_by_role("heading", name=expected_title, exact=True))
+            expect(row.get_by_role("button", name="Delete", exact=True)).to_be_focused()
+        self.page.once("dialog", lambda dialog: dialog.accept())
+        self.page.keyboard.press("Enter")
+        expect(self.page.get_by_label("Observation title")).to_be_focused()
+        expect(self.page.locator("#notes h3")).to_have_count(0)
+
+    def test_failed_keyboard_action_restores_its_control_without_claiming_success(self):
+        self.notes = [{"id": str(uuid.uuid4()), "title": "Keep focus on failure", "body": "Details",
+                       "resolved": False, "userId": "fixture-owner"}]
+        self.open()
+        self.sign_in()
+        self.page.route("**/api/notes/*", lambda route: route.fulfill(
+            status=503, content_type="application/json", body='{"error":"Try again later."}'))
+        toggle = self.page.get_by_role("button", name="Resolve", exact=True)
+        toggle.focus()
+        self.page.keyboard.press("Enter")
+        expect(self.page.get_by_role("status")).to_contain_text("Try again later.")
+        expect(toggle).to_be_focused()
+        expect(self.page.get_by_role("button", name="Reopen")).to_have_count(0)
+
+    def test_completed_action_does_not_steal_focus_moved_while_pending(self):
+        self.notes = [{"id": str(uuid.uuid4()), "title": "Slow resolve", "body": "Details",
+                       "resolved": False, "userId": "fixture-owner"}]
+        self.open()
+        self.sign_in()
+        pending = []
+        self.page.route("**/api/notes/*", lambda route: pending.append(route))
+        toggle = self.page.get_by_role("button", name="Resolve", exact=True)
+        toggle.focus()
+        self.page.keyboard.press("Enter")
+        expect(toggle).to_be_disabled()
+        self.assertEqual(len(pending), 1)
+        # Model a keyboard user moving to another focusable part of the page.
+        heading = self.page.get_by_role("heading", name="Your notebook", exact=True)
+        heading.evaluate("(node) => { node.tabIndex = -1; node.focus(); }")
+        expect(heading).to_be_focused()
+        self.api(pending[0])
+        expect(self.page.get_by_role("button", name="Reopen")).to_be_enabled()
+        expect(heading).to_be_focused()
+
+    def test_unsaved_draft_requires_confirmation_and_is_discarded_only_after_sign_out(self):
+        self.open()
+        self.sign_in()
+        self.page.get_by_label("Observation title").fill("Private unsaved draft")
+        self.page.get_by_label("Details", exact=True).fill("Do not persist this in browser storage")
+        self.page.once("dialog", lambda dialog: dialog.dismiss())
+        self.page.get_by_role("button", name="Sign out", exact=True).click()
+        expect(self.page.get_by_text("Browser fixture", exact=True)).to_be_visible()
+        expect(self.page.get_by_label("Observation title")).to_have_value("Private unsaved draft")
+        expect(self.page.get_by_label("Details", exact=True)).to_have_value("Do not persist this in browser storage")
+        stored = self.page.evaluate("JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage)])")
+        self.assertNotIn("Private unsaved draft", stored)
+        self.assertNotIn("Do not persist this", stored)
+        self.page.once("dialog", lambda dialog: dialog.accept())
+        self.page.get_by_role("button", name="Sign out", exact=True).click()
+        expect(self.page.get_by_text("Not signed in", exact=True)).to_be_visible()
+        expect(self.page.get_by_label("Observation title")).to_have_value("")
+        expect(self.page.get_by_label("Details", exact=True)).to_have_value("")
+        expect(self.page.get_by_role("button", name="Sign in with Microsoft Entra")).to_be_focused()
+        self.sign_in()
+        expect(self.page.get_by_label("Observation title")).to_have_value("")
+        self.assertEqual(self.saves, 0)
+
+    def test_navigation_warns_for_a_draft_but_not_after_it_is_cleared_or_saved(self):
+        self.open()
+        self.sign_in()
+        # A partial draft must be protected even when the form is not valid to save.
+        self.page.get_by_label("Details", exact=True).fill("Partial draft")
+        dialogs = []
+
+        def stay(dialog):
+            dialogs.append(dialog.type)
+            dialog.dismiss()
+
+        self.page.on("dialog", stay)
+        try:
+            with self.assertRaises(PlaywrightError):
+                self.page.reload()
+        finally:
+            self.page.remove_listener("dialog", stay)
+        self.assertEqual(dialogs, ["beforeunload"])
+        expect(self.page.get_by_label("Details", exact=True)).to_have_value("Partial draft")
+        self.page.get_by_label("Details", exact=True).fill("")
+
+        def record_warning(dialog):
+            dialogs.append(dialog.type)
+            dialog.accept()
+
+        self.page.on("dialog", record_warning)
+        try:
+            self.page.reload()
+            self.page.wait_for_load_state("networkidle")
+            self.assertEqual(dialogs, ["beforeunload"], "An empty draft must not warn.")
+            self.sign_in()
+            self.page.get_by_label("Observation title").fill("Saved draft")
+            self.page.get_by_label("Details", exact=True).fill("Persist only through the API")
+            self.page.get_by_role("button", name="Save note").click()
+            expect(self.page.get_by_role("heading", name="Saved draft")).to_be_visible()
+            expect(self.page.get_by_label("Observation title")).to_have_value("")
+            self.page.reload()
+            self.page.wait_for_load_state("networkidle")
+            self.assertEqual(dialogs, ["beforeunload"], "A successful save must remove the warning.")
+        finally:
+            self.page.remove_listener("dialog", record_warning)
+
+    def test_session_expiry_and_failed_save_preserve_the_in_memory_draft(self):
+        self.open()
+        self.sign_in()
+        self.page.get_by_label("Observation title").fill("Recoverable draft")
+        self.page.get_by_label("Details", exact=True).fill("Keep until saved or explicitly discarded")
+        self.page.route("**/api/notes", lambda route: route.fulfill(
+            status=503, content_type="application/json", body='{"error":"Save unavailable."}')
+            if route.request.method == "POST" else self.api(route))
+        self.page.get_by_role("button", name="Save note").click()
+        expect(self.page.get_by_role("status")).to_contain_text("Save unavailable.")
+        expect(self.page.get_by_label("Observation title")).to_have_value("Recoverable draft")
+        self.page.evaluate("window.testSessionExpired = true")
+        self.page.get_by_role("button", name="Refresh", exact=True).click()
+        expect(self.page.get_by_text("Not signed in", exact=True)).to_be_visible()
+        expect(self.page.get_by_label("Observation title")).to_have_value("Recoverable draft")
+        expect(self.page.get_by_role("button", name="Sign in with Microsoft Entra")).to_be_focused()
+        self.page.evaluate("window.testSessionExpired = false")
+        self.sign_in()
+        expect(self.page.get_by_label("Observation title")).to_have_value("Recoverable draft")
+        expect(self.page.get_by_label("Details", exact=True)).to_have_value(
+            "Keep until saved or explicitly discarded")
 
     def test_committed_save_timeout_recovers_by_refresh_without_resubmitting(self):
         self.page.add_init_script("""
